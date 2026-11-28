@@ -8,6 +8,7 @@
 #import "SPProcessGuard.h"
 #import "SPToolchainInstaller.h"
 #import <spawn.h>
+#import <sys/stat.h>
 #import <signal.h>
 #import <sys/wait.h>
 #import <unistd.h>
