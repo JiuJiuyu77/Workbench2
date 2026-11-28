@@ -538,6 +538,12 @@ static NSString *SPCopyIntoPackages(NSString *source, NSString *packages, NSStri
     // 让子进程单独以 root 跑，父进程身份不动（迁移自 TrollAgent 的托管 spawn）。
     session.childIdentity = [SPProcessGuard shared].preferredIdentity;
 
+    // 落地脚本调试：每次构建前把完整的 shell 脚本写入临时目录，
+    // 避免“起不来”时完全不知道跑的是什么命令。
+    NSString *debugScriptPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"workbench-last-build.sh"];
+    [script writeToFile:debugScriptPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    SPLog(@"构建脚本已落盘：%@（可使用 sh 独立复现）", debugScriptPath);
+
     // 16KB 行内的高亮判断
     session.onLine = ^(NSString *line, SPLogLevel level) {
         SPLogLevel lv = level;
@@ -573,19 +579,36 @@ static NSString *SPCopyIntoPackages(NSString *source, NSString *packages, NSStri
             }
         }
 
-        if (job.state == SPJobStateSucceeded) {
-            // 额外产物（ipa / app / bundle / tool / dylib）先落到 packages/，
-            // collectArtifactsInProject 才能一并收进构建结果。
-            [SPBuilder exportSelectedArtifactsInProject:project.path];
-        }
-        NSArray *arts = [self collectArtifactsInProject:project.path since:job.startedAt options:options];
-        job.artifacts = arts;
-        for (NSString *a in arts) {
-            if ([a hasSuffix:@".deb"] || [a hasSuffix:@".app"] || [a hasSuffix:@".tipa"]) { job.bundlePath = a; break; }
-        }
-        if (!job.bundlePath && arts.count) job.bundlePath = arts.firstObject;
-
-        if (onFinish) onFinish(job);
+        // **产物导出必须在后台做**：onFinish 是在主线程回调的，
+        // 里面打包 IPA（几万条目 zip）、复制 .app/.bundle 会直接把界面卡死，
+        // 大工程甚至被 watchdog 杀掉（表现就是「构建成功但 App 卡住/闪退」）。
+        // 这里把导出+收集整体挪到后台队列，完成后再回主线程通知。
+        // 这里必须**强持有** job：它只在本方法里创建，没有别的持有者；
+        // 用 __weak 的话后台 block 执行时 job 可能已被释放，
+        // 产物收集结果会静默丢失（构建成功但结果页空白）。
+        // job 不持有本 block，因此强引用不会形成循环。
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            SPJob *strongJob = job;
+            if (strongJob.state == SPJobStateSucceeded) {
+                // 额外产物（ipa / app / bundle / tool / dylib）先落到 packages/，
+                // collectArtifactsInProject 才能一并收进构建结果。
+                [SPBuilder exportSelectedArtifactsInProject:project.path];
+            }
+            NSArray *arts = [self collectArtifactsInProject:project.path
+                                                      since:strongJob.startedAt
+                                                    options:options];
+            strongJob.artifacts = arts;
+            for (NSString *a in arts) {
+                if ([a hasSuffix:@".deb"] || [a hasSuffix:@".app"] || [a hasSuffix:@".tipa"]) {
+                    strongJob.bundlePath = a;
+                    break;
+                }
+            }
+            if (!strongJob.bundlePath && arts.count) strongJob.bundlePath = arts.firstObject;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (onFinish) onFinish(strongJob);
+            });
+        });
     };
 
     [session runShell:script];

@@ -20,6 +20,11 @@ static dispatch_queue_t SPJITProbeQueue(void) {
     return queue;
 }
 
+@interface SPJIT () {
+    BOOL _probePending;
+}
+@end
+
 @implementation SPJIT
 
 + (instancetype)shared {
@@ -49,11 +54,20 @@ static dispatch_queue_t SPJITProbeQueue(void) {
 - (void)probe {
     // 统一入口：不管从哪个线程调用，都切到后台串行队列执行；
     // 完成后回主线程发通知（界面自己刷新，不再需要调用方猜时间）。
+    //
+    // **并发去重**：工作台和执行环境页都会在 viewWillAppear 调用 probe，
+    // 而探测一次要起 helper（最多 3s 等 socket）+ 主进程 mmap 验证。
+    // 不去重就会在串行队列里堆多份，前几秒内 JIT 状态反复跳、耗电且卡顿。
+    @synchronized (self) {
+        if (_probePending) return;
+        _probePending = YES;
+    }
     __weak typeof(self) weakSelf = self;
     dispatch_async(SPJITProbeQueue(), ^{
         __strong typeof(weakSelf) self = weakSelf;
         if (!self) return;
         [self probeNow];
+        @synchronized (self) { _probePending = NO; }
         dispatch_async(dispatch_get_main_queue(), ^{
             [[NSNotificationCenter defaultCenter] postNotificationName:@"SPJITStatusChanged" object:self];
         });
