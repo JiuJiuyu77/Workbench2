@@ -274,6 +274,22 @@ didFinishDownloadingToURL:(NSURL *)location {
               expandError.localizedDescription ?: @"未知错误", location.lastPathComponent);
     }
     if (ok) {
+        // 下载回来的二进制是未签名的：iOS 上 dyld/AMFI 会直接在 posix_spawn 时杀掉，
+        // 表现为「命令找不到 / 立即退出 / 137」。用包内 ldid 以 ad-hoc 签名补上
+        // （entitlement 为空，天然不高于主 App），dyld 才会接受。
+        NSString *ldid = [SPUtil findExecutable:@[@"ldid"] searchDirs:@[
+            [SPToolchainInstaller shared].binDir,
+            [[SPToolchainInstaller shared].installRoot stringByAppendingPathComponent:@"theos-root/usr/bin"],
+            [SPToolchainInstaller shared].installRoot,
+            @"/var/jb/usr/bin", @"/usr/bin", @"/bin"]];
+        if (ldid.length && !isSDK) {
+            NSString *cmd = [NSString stringWithFormat:
+                @"find %@ -type f -perm -u+x -print0 2>/dev/null | "
+                 "xargs -0 -n1 %@ -S >/dev/null 2>&1 || true",
+                [SPUtil shellQuote:dir], [SPUtil shellQuote:ldid]];
+            [SPSession runSyncShell:cmd environment:@{} cwd:NSTemporaryDirectory() timeout:300];
+            SPLog(@"已用 ldid 补签组件：%@", dir.lastPathComponent);
+        }
         // SDK 组件解到 installRoot 顶层，不能写 .installed（会污染全局安装状态），
         // 也不需要给 bin/sbin/libexec 补执行位。
         if (!isSDK) {

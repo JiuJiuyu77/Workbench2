@@ -58,11 +58,19 @@ static const uint32_t kRootPersonaID = 99;
 #pragma mark - persona 托管 spawn
 
 - (SPChildIdentity)preferredIdentity {
-    if (getuid() == 0) return SPChildIdentityInherit;   // 已经是 root，继承即可
-    return self.personaAPIAvailable ? SPChildIdentityRootPersona : SPChildIdentityInherit;
+    // 恒为「继承当前身份」。
+    //
+    // 早期用 persona 99 把子进程提成 root，但在 TrollStore（非越狱）环境下：
+    //   · 子进程即使拿到 root，也仍在同一 sandbox 里，做不了越权动作；
+    //   · dyld/AMFI 还要求子进程签名与主 App 一致、entitlement 不高于主 App，
+    //     提权只会让失败形式从「权限不足」变成「被内核杀掉」，更难排查。
+    // 因此这里统一退回 501，由签名（ldid -S）保证 dyld 能加载。
+    return SPChildIdentityInherit;
 }
 
 - (BOOL)applyRootPersonaToAttr:(void *)attr {
+    // 保留 API 以兼容旧调用点，但不再实际提权（见 preferredIdentity 的说明）。
+    return NO;
     if (!attr) return NO;
 
     void *rtld = RTLD_DEFAULT;

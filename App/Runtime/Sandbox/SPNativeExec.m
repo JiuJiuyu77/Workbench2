@@ -54,7 +54,25 @@ static NSString *SPNativeFirstToken(NSString *command) {
 }
 
 + (BOOL)canRunNatively:(NSString *)command {
+    if ([self isShellScriptInvocation:command]) return YES;
     return [self resolvedPathForCommand:command].length > 0;
+}
+
+/// 判断是不是「跑一个 .sh 脚本」的调用：
+///   ./build.sh …  /  ../x.sh …  /  sh build.sh …  /  bash build.sh …  /  source x.sh
+/// 这类不依赖 PATH 里有没有脚本名，直接用包内 bash 执行。
++ (BOOL)isShellScriptInvocation:(NSString *)command {
+    NSString *trimmed = [command stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!trimmed.length) return NO;
+    NSArray<NSString *> *tokens = [trimmed componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    NSMutableArray<NSString *> *words = [NSMutableArray array];
+    for (NSString *t in tokens) if (t.length) [words addObject:t];
+    if (!words.count) return NO;
+    NSString *first = words[0];
+    if ([@[@"sh", @"bash", @"zsh"] containsObject:first.lastPathComponent] && words.count > 1) {
+        return [words[1].lowercaseString hasSuffix:@".sh"];
+    }
+    return [first.lowercaseString hasSuffix:@".sh"];
 }
 
 + (void)runShell:(NSString *)command
@@ -94,7 +112,21 @@ static NSString *SPNativeFirstToken(NSString *command) {
         };
         if (completion) completion(result, r.launchError);
     };
-    [session runShell:command];
+    NSString *effective = command;
+    if ([self isShellScriptInvocation:command]) {
+        // 用包内 bash 显式执行脚本：`./x.sh` 没有执行位也能跑，
+        // `sh x.sh` 也不会落到沙盒里不一定可用的 /bin/sh。
+        NSString *bash = [SPUtil shellQuote:[SPSession resolveShell]];
+        NSString *trimmed = [command stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        NSString *first = [trimmed componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet].firstObject ?: @"";
+        if ([@[@"sh", @"bash", @"zsh"] containsObject:first.lastPathComponent]) {
+            NSString *rest = [trimmed substringFromIndex:MIN(trimmed.length, first.length)];
+            effective = [bash stringByAppendingString:rest];
+        } else {
+            effective = [bash stringByAppendingFormat:@" %@", trimmed];
+        }
+    }
+    [session runShell:effective];
 }
 
 @end

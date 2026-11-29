@@ -1,3 +1,10 @@
+## 1.4.30 · Build335
+
+1. **子进程统一继承 501**：移除 persona 提权（TrollStore 非越狱下子进程拿 root 也没有意义，反而会让失败形式变成"被内核杀掉"）。`SPProcessGuard.preferredIdentity` 恒返回继承，`applyRootPersonaToAttr` 直接返回 NO，JIT helper 也改为普通 spawn。
+2. **下载的二进制自动 ldid 补签**：组件解包成功后，用包内 `ldid -S` 对该目录所有可执行 Mach-O 补 ad-hoc 签名（entitlement 为空，不高于主 App），避免 dyld/AMFI 直接杀掉未签名二进制。
+3. **支持运行 .sh 脚本**：`./build.sh`、`sh x.sh`、`bash x.sh` 统一用包内原生 bash 执行（脚本没有执行位也能跑，也不落到沙盒里不一定可用的 /bin/sh），并走原生优先通道。
+4. 版本 1.4.30（335）。
+
 ## 1.4.29 · Build334
 
 1. **Swift 真正走原生**：构建脚本 PATH 之前漏了 `swift-toolchain/usr/bin`，含 `.swift` 的工程会报 `swiftc: command not found`。现在把 swift 工具链加入 PATH / DYLD_LIBRARY_PATH / LD_LIBRARY_PATH（都在包内，arm64 原生）。
