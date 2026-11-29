@@ -180,7 +180,7 @@ info = {
     'CFBundleExecutable': 'Workbench', 'CFBundleIdentifier': args.bundle_id,
     'CFBundleName': 'Workbench', 'CFBundleDisplayName': 'Workbench',
     'CFBundleDevelopmentRegion': 'zh-Hans', 'CFBundleLocalizations': ['zh-Hans', 'en'],
-    'NSCameraUsageDescription': '拍摄照片用于项目文件、截图记录与问题反馈。', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.4.24', 'CFBundleVersion': '329', 'WorkbenchEdition': 'opensource',
+    'NSCameraUsageDescription': '拍摄照片用于项目文件、截图记录与问题反馈。', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.4.25', 'CFBundleVersion': '330', 'WorkbenchEdition': 'opensource',
     'CFBundleDocumentTypes': [{'CFBundleTypeName':'Workbench Files','CFBundleTypeRole':'Editor','LSHandlerRank':'Alternate','LSItemContentTypes':['public.data','public.archive','public.source-code']}],
     'CFBundleURLTypes': [{'CFBundleURLName':'Workbench Incoming','CFBundleURLSchemes':['workbench', 'workbench']}],
     'BGTaskSchedulerPermittedIdentifiers': ['com.HuQing.Workbench.ai.processing'],
@@ -461,21 +461,32 @@ def _macho(path):
         return False
     return magic in (b'\xcf\xfa\xed\xfe', b'\xfe\xed\xfa\xcf', b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca')
 
-if (_bundled_tc.is_dir() and any(_bundled_tc.iterdir()) and not args.simulator):
+if not args.simulator:
+    # TrollStore 安装时对**整个 bundle** 执行 `ldid -s`。只要包内还有任何一个
+    # Mach-O 保留着构建机上打的 ad-hoc 签名，ldid 在扩容 LC_CODE_SIGNATURE 时
+    # 就会命中 ldid.cpp(529) `stream.sputn(...) == writ` 断言，安装直接返回 175。
+    #
+    # 以前这里只处理 app/Toolchain，于是 Resources/VendorFrameworks、
+    # Resources/FLEXPlugin/*.dylib、iSH/Terminal 等预编译二进制仍带签名，
+    # 装包必然失败（日志里 WorkbenchShare 和 Workbench 都能签过，
+    # 一到 `ldid -s <bundle>` 就 assert）。
     _sign_started = time.time()
-    _purge_unsupported_macho(app / 'Toolchain')
-    _defat_archives(app / 'Toolchain')
-    _machos = [p for p in (app / 'Toolchain').rglob('*')
+    _purge_unsupported_macho(app)
+    _defat_archives(app)
+    _machos = [p for p in app.rglob('*')
                if p.is_file() and not p.is_symlink() and _macho(p)]
     def _sign_one(path):
-        # 去掉构建机上打的 ad-hoc 签名：TrollStore 用 ldid 重新签名时，
-        # 已有签名会占用 LC_CODE_SIGNATURE 的残余空间，导致
-        # ldid.cpp(529) stream.sputn 断言失败（安装直接失败）。
         subprocess.run(['codesign', '--remove-signature', str(path)],
                        check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(_sign_one, _machos))
-    print('Bundled toolchain Mach-O unsigned: %d in %.1fs' % (len(_machos), time.time() - _sign_started))
+    print('Mach-O unsigned (whole bundle): %d in %.1fs' % (len(_machos), time.time() - _sign_started))
+
+    # 剥离后重新签名需要携带 entitlements 的两个嵌套组件（主程序在下一行统一签）。
+    if '_helper' in globals() and pathlib.Path(_helper).is_file():
+        subprocess.run(['codesign','--force','--sign',args.identity,*_helper_flags,str(_helper)],check=True)
+    if share.is_dir():
+        subprocess.run(['codesign','--force','--sign',args.identity,*sign_flags,str(share)],check=True)
 subprocess.run(['codesign','--force','--sign',args.identity,*main_sign_flags,str(app)],check=True)
 def _normalize_mtimes(base):
     """zip 不支持 1980 之前的时间戳；内置运行时有 epoch 0 的文件，统一改成当前时间。"""

@@ -1,3 +1,9 @@
+## 1.4.25 · Build330
+
+1. **修复 TrollStore 安装失败 `ldid.cpp(529) stream.sputn` 断言（返回 175）**：以前只在 `app/Toolchain` 内剥离构建机 ad-hoc 签名，`Resources/FLEXPlugin/FLEX++-*.dylib`、`Resources/VendorFrameworks/*.framework`、iSH / Terminal 等预编译二进制仍带签名；TrollStore 对整包执行 `ldid -s` 时扩容 `LC_CODE_SIGNATURE` 失败。现在**对整个 bundle** 做 `codesign --remove-signature`，再重新签名 helper / Share Extension / 主程序。
+2. `MH_OBJECT`/`MH_DSYM` 清理与 fat 归档瘦身同样扩展到整包，避免 `ldid -s` 报 `Unsupported Mach-O type`。
+3. 版本 1.4.25（330）。
+
 ## 1.4.24 · Build329
 
 1. **修「构建成功但 App 卡死/闪退」的高危 bug**：产物导出与收集（其中 IPA 打包要遍历几万条目、复制 .app/.bundle 数十 MB）原先在 `onFinish` 主线程执行；现整体移到后台队列，完成后再回主线程通知。
