@@ -482,7 +482,7 @@ if not args.simulator:
     _excl = [str(app / 'bin' / 'spark-jitd'),
              str(share / 'WorkbenchShare'),
              str(app / ('Workbench'))]
-    _r = subprocess.run([sys.executable, str(_strip), str(app)] + [e for e in _excl if Path(e).exists()],
+    _r = subprocess.run([sys.executable, str(_strip), str(app)] + [e for e in _excl if os.path.exists(e)],
                         capture_output=True, text=True)
     print(_r.stdout.strip() or _r.stderr.strip() or 'strip_macho_signatures: 无输出')
     print('Mach-O unsigned (whole bundle) in %.1fs' % (time.time() - _sign_started))
