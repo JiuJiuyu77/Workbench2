@@ -669,7 +669,10 @@ static BOOL SPLinkStaysInside(NSString *destination, NSString *target, NSString 
         return;
     }
     NSString *want = [self bundledVersion];
-    if (self.isInstalled && want && [want isEqualToString:self.installedVersion]) {
+    // 包内是 Toolchain.tar.gz 时 bundledVersion 读不到 manifest（返回 nil），
+    // 以前这里会因为 want 为空而**每次都重新解压 550MB**（点一次安装等好几分钟）。
+    // 只要已经装好（.installed + 关键文件齐），就不再重复展开。
+    if (self.isInstalled && (want.length ? [want isEqualToString:self.installedVersion] : YES)) {
         done(YES, nil);
         return;
     }
