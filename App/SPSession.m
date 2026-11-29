@@ -526,11 +526,11 @@ static NSDictionary<NSString *, NSString *> *SPSanitizeEnvironment(NSDictionary 
         // 之后所有子进程都在沙盒里 spawn 失败（表现就是「构建起不来」）。
         if (!cached) {
             SPLog(@"[!] 没有找到可用的包内 shell，本次回退 /bin/sh（不缓存）");
-            return @"/bin/sh";
+        } else {
+            SPLog(@"使用 shell：%@", cached);
         }
-        SPLog(@"使用 shell：%@", cached);
     });
-    return cached;
+    return cached.length ? cached : @"/bin/sh";
 }
 
 - (int)runShell:(NSString *)script {
