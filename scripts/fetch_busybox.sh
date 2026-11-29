@@ -27,6 +27,26 @@ echo "==> CC: $CC_LINE"
 
 # 只要单文件 busybox（applet 用符号链接），静态、不带 PAM/SELinux 这类 Linux 专属特性。
 make defconfig >/dev/null 2>&1 || { echo "!! defconfig 失败"; exit 1; }
+# defconfig 面向 Linux，会打开 utmp/shadow/syslog 等 Darwin 上没有头文件的特性，
+# 这里统一关掉，只保留纯 coreutils 能力的 applet。
+for sym in CONFIG_FEATURE_UTMP CONFIG_FEATURE_WTMP CONFIG_LOGIN CONFIG_LOGIN_SCRIPTS \
+           CONFIG_FEATURE_SECURETTY CONFIG_PASSWD CONFIG_ADDUSER CONFIG_ADDGROUP \
+           CONFIG_DELUSER CONFIG_DELGROUP CONFIG_CHPASSWD CONFIG_SU CONFIG_FEATURE_SUID \
+           CONFIG_CROND CONFIG_CRONTAB CONFIG_SYSLOGD CONFIG_KLOGD CONFIG_FEATURE_IPC_SYSLOG \
+           CONFIG_TC CONFIG_FEATURE_MOUNT_NFS CONFIG_FEATURE_MOUNT_CIFS CONFIG_SELINUX \
+           CONFIG_FEATURE_VOLUMEID_EXT CONFIG_FEATURE_VOLUMEID_NTFS \
+           CONFIG_FEATURE_VOLUMEID_FAT CONFIG_FEATURE_VOLUMEID_LINUXSWAP \
+           CONFIG_FEATURE_VOLUMEID_REISERFS CONFIG_FEATURE_VOLUMEID_JFS \
+           CONFIG_FEATURE_VOLUMEID_XFS CONFIG_FEATURE_VOLUMEID_BTRFS \
+           CONFIG_FEATURE_VOLUMEID_LVM CONFIG_FEATURE_VOLUMEID_RAID \
+           CONFIG_FEATURE_VOLUMEID_CRAMFS CONFIG_FEATURE_VOLUMEID_ROMFS \
+           CONFIG_FEATURE_VOLUMEID_SQUASHFS CONFIG_FEATURE_VOLUMEID_MINIX \
+           CONFIG_FEATURE_VOLUMEID_OCFS2 CONFIG_FEATURE_VOLUMEID_LINUXRAID \
+           CONFIG_FEATURE_VOLUMEID_EXFAT CONFIG_FEATURE_VOLUMEID_BCACHE; do
+  sed -i '' -e "s/^${sym}=y/# ${sym} is not set/" -e "s/^# ${sym} is not set/# ${sym} is not set/" .config 2>/dev/null || true
+  grep -q "^${sym}=" .config && sed -i '' -e "s/^${sym}=.*/# ${sym} is not set/" .config || true
+done
+
 sed -i '' \
   -e 's/^CONFIG_STATIC=.*/# CONFIG_STATIC is not set/' \
   -e 's/^CONFIG_PIE=.*/# CONFIG_PIE is not set/' \
@@ -34,6 +54,7 @@ sed -i '' \
   -e 's/^CONFIG_INSTALL_APPLET_HARDLINKS=.*/# CONFIG_INSTALL_APPLET_HARDLINKS is not set/' \
   -e 's/^CONFIG_FEATURE_INDIVIDUAL=.*/# CONFIG_FEATURE_INDIVIDUAL is not set/' \
   .config 2>/dev/null || true
+yes "" | make oldconfig >/dev/null 2>&1 || true
 
 if ! make -j"$(sysctl -n hw.ncpu)" CC="$CC_LINE" HOSTCC=clang 2>&1 | tail -40; then
   echo "!! busybox 编译失败"; exit 1
