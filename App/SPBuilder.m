@@ -61,7 +61,11 @@
                       // 判据放宽：clang-16 或 llvm-16/bin/clang 任一存在即可 ——
                  // 有些运行时把真正的 clang 放在 llvm-16/bin，usr/bin 只有薄壳 clang-16。
                  // 用子 shell 把「或」整体括起来，避免 || 与 && 的求值歧义
-                 "if [ -x \"$c/usr/bin/clang-16\" ] || [ -x \"$c/usr/lib/llvm-16/bin/clang\" ]; "
+                 // 判据同时接受：clang-16 / llvm-16/bin/clang / make / ldid
+                 // （现在主力编译器是 ollvm/bin/clang，包里不一定有 clang-16，
+                 //   只按 clang-16 判会直接落到兜底分支，PATH 指向不存在的目录）
+                 "if [ -x \"$c/usr/bin/clang-16\" ] || [ -x \"$c/usr/lib/llvm-16/bin/clang\" ] "
+                 "|| [ -x \"$c/usr/bin/make\" ] || [ -x \"$c/usr/bin/ldid\" ]; "
                  "then export SPARK_ROOT=\"$c\"; break; fi; done"];
         [lines addObject:@"[ -n \"${SPARK_ROOT:-}\" ] || export SPARK_ROOT=\"$SPARK_TC\""];
         // llvm-16/bin 必须进 PATH：Theos 的 targets/_common/darwin_head.mk 里
@@ -71,6 +75,13 @@
         // 真正的 clang / clang++ 在 usr/lib/llvm-16/bin/ —— 不放进 PATH 就会
         // 「command not found」→ make 报 library.mk:37 Error 2。
         [lines addObject:@"export PATH=\"$SPARK_ROOT/usr/lib/llvm-16/bin:$SPARK_ROOT/usr/bin:$SPARK_ROOT/bin:$SPARK_ROOT/helpers:$PATH\""];
+        // 平铺布局下（theos-root/…）上面这几个目录可能都不存在，
+        // 这里把已知的组件目录按存在性逐个补进 PATH，避免 make/ldid/clang 找不到。
+        [lines addObject:@"for d in \"$SPARK_TC/theos-root/usr/bin\" \"$SPARK_TC/ollvm/bin\" "
+                      "\"$SPARK_TC/bin-lld\" \"$SPARK_TC/bin\" \"$SPARK_TC/helpers\" "
+                      "\"$SPARK_TC/swift-toolchain/usr/bin\" \"$SPARK_TC/ios-tools/usr/bin\" "
+                      "\"$SPARK_TC/theos-full/bin\"; do "
+                      "[ -d \"$d\" ] && export PATH=\"$d:$PATH\"; done"];
         // App 自带的命令行工具（spark-logos 等）
         [lines addObject:@"[ -d \"$SPARK_BIN\" ] && export PATH=\"$SPARK_BIN:$PATH\""];
         // Swift 工具链（原生 arm64）：Theos 的 swift-support 靠 PATH 找 swiftc。

@@ -1,3 +1,16 @@
+## 1.4.37 · Build342
+
+1. **修构建环境变量：`SPARK_ROOT` 探测判据过期**。脚本原先只认 `usr/bin/clang-16` 或 `usr/lib/llvm-16/bin/clang`，而当前工具链主力是 `ollvm/bin/clang`，探测失败后落到兜底分支，PATH 指向 `$SPARK_TC/usr/bin` 等并不存在的目录 → `make`/`ldid`/`perl` 全部 "command not found"。
+   - 判据追加 `usr/bin/make`、`usr/bin/ldid`；
+   - 另外按存在性把 `theos-root/usr/bin`、`ollvm/bin`、`bin-lld`、`bin`、`helpers`、`swift-toolchain/usr/bin`、`ios-tools/usr/bin`、`theos-full/bin` 逐个补进 PATH。
+2. 版本 1.4.37（342）。
+
+## 1.4.36 · Build341
+
+1. **修「解压出来的二进制无法执行」**：工具链进压缩包后 TrollStore 不再签名，而未签名的 `helpers/bash`、`ldid` 在设备上连 exec 都会失败（`/bin/sh` errno 2 → 所有子进程起不来，补签也成了鸡生蛋）。现在打包前用 `codesign --force --sign -` 给 Toolchain 内全部 Mach-O 签好 ad-hoc 签名。
+2. 1.4.35 已修压缩包多一层 `Toolchain/` 前缀；两者配合后首启解压即可直接跑工具链。
+3. 版本 1.4.36（341）。
+
 ## 1.4.35 · Build340
 
 1. **修「工具链展开完成、bin 0 个」**：打包时用了 `tar -C <app> Toolchain`，压缩包里多了一层 `Toolchain/` 前缀，首启解到 Documents 后变成 `Documents/.../Toolchain/Toolchain/...`，于是所有工具都判定缺失、`resolveShell` 只能回退 `/bin/sh`（errno 2）。改为 `tar -C <app>/Toolchain .`，解压即平铺。
