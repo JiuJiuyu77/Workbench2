@@ -895,25 +895,10 @@ static BOOL SPLinkStaysInside(NSString *destination, NSString *target, NSString 
              [missing componentsJoinedByString:@"、"]]);
     }
 
-    // 解出来的二进制都是未签名的：iOS 上 posix_spawn 会被 AMFI 杀掉。
-    // 用包内 ldid 补 ad-hoc 签名（entitlement 为空，不高于主 App）。
-    {
-        if (progress) progress(0.97, @"签名工具链二进制…");
-        NSString *signer = nil;
-        for (NSString *rel in @[@"theos-root/usr/bin/ldid", @"bin/ldid", @"theos-root/bin/ldid"]) {
-            NSString *p2 = [dst stringByAppendingPathComponent:rel];
-            if ([fm isExecutableFileAtPath:p2]) { signer = p2; break; }
-        }
-        if (signer.length) {
-            NSString *cmd = [NSString stringWithFormat:
-                @"find %@ -type f -perm -u+x -print0 2>/dev/null | xargs -0 -n1 %@ -S >/dev/null 2>&1 || true",
-                [SPUtil shellQuote:dst], [SPUtil shellQuote:signer]];
-            [SPSession runSyncShell:cmd environment:@{} cwd:NSTemporaryDirectory() timeout:900];
-            SPLog(@"工具链已用 ldid 补签");
-        } else {
-            SPLog(@"[!] 工具链里没有 ldid，跳过补签（子进程可能被 AMFI 杀掉）");
-        }
-    }
+    // 工具链二进制在打包时已用 codesign 签好 ad-hoc（见 scripts/build.py），
+    // 这里**不再**重复跑 ldid：设备上对 660 个文件逐个签名要几分钟，
+    // 而且 ldid 本身也是刚解出来的，签名状态不确定时会互相卡住。
+    // 运行期新下载的组件仍由 SPToolchainDownloader 负责补签。
 
     // 落一个标记文件（isInstalled 用）
     NSString *stampText = [NSString stringWithFormat:@"installed at %@\n", [NSDate date]];
