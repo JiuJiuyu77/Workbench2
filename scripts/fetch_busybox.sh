@@ -56,8 +56,10 @@ sed -i '' \
   .config 2>/dev/null || true
 yes "" | make oldconfig >/dev/null 2>&1 || true
 
-if ! make -j"$(sysctl -n hw.ncpu)" CC="$CC_LINE" HOSTCC=clang 2>&1 | tail -40; then
-  echo "!! busybox 编译失败"; exit 1
+if ! make -j"$(sysctl -n hw.ncpu)" CC="$CC_LINE" HOSTCC=clang >/tmp/busybox-build.log 2>&1; then
+  echo "!! busybox 编译失败，错误行："
+  grep -E "error:|Error [0-9]|undefined symbol|fatal error" /tmp/busybox-build.log | head -20
+  exit 1
 fi
 [ -f busybox ] || { echo "!! 没有产出 busybox"; exit 1; }
 
