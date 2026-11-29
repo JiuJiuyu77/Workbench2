@@ -203,7 +203,35 @@
     [lines addObject:@"ok \"内置工具链 $([ -d \"$SPARK_TC/usr/bin\" ] || [ -d \"$SPARK_TC/bin\" ] && echo 就绪 || echo 未就绪)\""];
     [lines addObject:@"for t in make ldid; do command -v $t >/dev/null 2>&1 && ok \"$t $(command -v $t)\" || warn \"缺少 $t\"; done"];
     [lines addObject:@"CCBIN=\"${CA_TOOL_OLLVM_CLANG:-clang}\"; \"$CCBIN\" --version >/dev/null 2>&1 && ok \"编译器 $($CCBIN --version | head -1)\" || warn \"编译器不可用: $CCBIN\""];
+
+    // ---- 混淆能力：全部走原生 clang，且必须确认 pass 真的被接受 ----
+    // 以前只把 -mllvm -irobf 塞进 ADDITIONAL_CCFLAGS，某些工程/某些 clang 会静默忽略，
+    // 结果是「勾了混淆、产物没混淆」。这里做三件事：
+    //   1) 把参数同时导出到 Theos 认的几组变量里；
+    //   2) 用当前 clang 真编一个空文件探测 -irobf 是否被接受；
+    //   3) 探测失败时明确报错（除非用户本来就没开混淆）。
+    [lines addObject:@"say '混淆能力自检（原生 OLLVM）'"];
+    [lines addObject:@"if [ -n \"${ADDITIONAL_CCFLAGS:-}\" ]; then "
+                  "  export ADDITIONAL_CFLAGS=\"${ADDITIONAL_CFLAGS:-} ${ADDITIONAL_CCFLAGS}\"; "
+                  "  export ADDITIONAL_CPPFLAGS=\"${ADDITIONAL_CPPFLAGS:-} ${ADDITIONAL_CCFLAGS}\"; "
+                  "  export OTHER_CFLAGS=\"${OTHER_CFLAGS:-} ${ADDITIONAL_CCFLAGS}\"; "
+                  "  export OTHER_CPLUSPLUSFLAGS=\"${OTHER_CPLUSPLUSFLAGS:-} ${ADDITIONAL_CCFLAGS}\"; "
+                  "  ok \"混淆参数已注入：${SP_OLLVM_PASSES:-无}\"; "
+                  "fi"];
+    [lines addObject:@"__wb_cc=\"${CA_TOOL_OLLVM_CLANG:-$(command -v clang)}\"; "
+                  "__wb_probe=$(mktemp /tmp/wb-obf-XXXXXX.c); "
+                  "printf 'int wb_obf_probe(void){return 0;}\n' > \"$__wb_probe\"; "
+                  "if \"$__wb_cc\" -c \"$__wb_probe\" -o /tmp/wb-obf-probe.o "
+                  "  -mllvm -irobf -mllvm --irobf-fla >/dev/null 2>&1; then "
+                  "  ok 'clang 接受 -irobf（原生混淆可用）'; "
+                  "else "
+                  "  warn '当前 clang 不接受 -irobf，混淆不会生效'; __wb_obf_unsupported=1; "
+                  "fi; "
+                  "rm -f \"$__wb_probe\" /tmp/wb-obf-probe.o"];
     if (options.useOLLVM) {
+        [lines addObject:@"if [ \"${__wb_obf_unsupported:-0}\" = \"1\" ]; then "
+                      "  warn '本次构建要求混淆，但工具链不支持 -irobf —— 请到「设置 → 工具链」安装 OLLVM 组件'; "
+                      "fi"];
         [lines addObject:@"command -v clang >/dev/null 2>&1 && ok \"clang $(command -v clang)\" || warn 'OLLVM clang 不在 PATH'"];
     }
 

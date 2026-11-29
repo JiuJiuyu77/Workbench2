@@ -1,3 +1,10 @@
+## 1.4.28 · Build333
+
+1. **构建与混淆全链路原生**：确认整条构建链只用内置 arm64 工具链（bash/make/ldid/OLLVM clang 23），不经过 iSH；`CC/_CC/CXX/_CXX` 全部指向原生 clang。
+2. **混淆参数确定性注入**：`-mllvm -irobf …` 除 `ADDITIONAL_CCFLAGS` 外，同时导出到 `ADDITIONAL_CFLAGS` / `ADDITIONAL_CPPFLAGS` / `OTHER_CFLAGS` / `OTHER_CPLUSPLUSFLAGS`，并在日志回显已注入的 pass 列表（`SP_OLLVM_PASSES`）。
+3. **混淆能力自检**：构建开始时用当前 clang 真编一个空文件探测 `-irobf` 是否被接受；不接受时明确 `warn`，避免「勾了混淆但产物没混淆」的静默失败。
+4. 版本 1.4.28（333）。
+
 ## 1.4.26 · Build331
 
 1. **原生优先执行（A）**：新增 `SPNativeExec`。`TFAIISHRuntime execute:` 先看命令首个 token 能否在工具链 PATH 里找到**原生 arm64** 可执行文件；能就直连 `SPSession` 跑（`git / curl / jq / rg / zip / file / make / clang` 等全部不再进 iSH），失败或 `exit=127` 自动回退 iSH，结果字典保持同构（`environment=native_arm64`）。
