@@ -73,6 +73,11 @@
         [lines addObject:@"export PATH=\"$SPARK_ROOT/usr/lib/llvm-16/bin:$SPARK_ROOT/usr/bin:$SPARK_ROOT/bin:$SPARK_ROOT/helpers:$PATH\""];
         // App 自带的命令行工具（spark-logos 等）
         [lines addObject:@"[ -d \"$SPARK_BIN\" ] && export PATH=\"$SPARK_BIN:$PATH\""];
+        // Swift 工具链（原生 arm64）：Theos 的 swift-support 靠 PATH 找 swiftc。
+        // 之前这里漏了，含 .swift 的工程会报 "swiftc: command not found"。
+        [lines addObject:@"[ -d \"$SPARK_TC/swift-toolchain/usr/bin\" ] && export PATH=\"$SPARK_TC/swift-toolchain/usr/bin:$PATH\""];
+        [lines addObject:@"[ -d \"$SPARK_TC/swift-toolchain/usr/lib/swift\" ] && export DYLD_LIBRARY_PATH=\"$SPARK_TC/swift-toolchain/usr/lib/swift:$SPARK_TC/swift-toolchain/usr/lib:${DYLD_LIBRARY_PATH:-}\""];
+        [lines addObject:@"[ -d \"$SPARK_TC/swift-toolchain/usr/lib/swift\" ] && export LD_LIBRARY_PATH=\"$SPARK_TC/swift-toolchain/usr/lib/swift:$SPARK_TC/swift-toolchain/usr/lib:${LD_LIBRARY_PATH:-}\""];
         // 动态库：clang-16 是薄壳，真正的代码在 usr/lib/llvm-16/lib/libLLVM-16.dylib
         [lines addObject:@"TC_LIBS=\"$SPARK_ROOT/usr/lib:$SPARK_ROOT/usr/lib/llvm-16/lib\""];
         [lines addObject:@"export LD_LIBRARY_PATH=\"$TC_LIBS:${LD_LIBRARY_PATH:-}\""];
@@ -203,6 +208,23 @@
     [lines addObject:@"ok \"内置工具链 $([ -d \"$SPARK_TC/usr/bin\" ] || [ -d \"$SPARK_TC/bin\" ] && echo 就绪 || echo 未就绪)\""];
     [lines addObject:@"for t in make ldid; do command -v $t >/dev/null 2>&1 && ok \"$t $(command -v $t)\" || warn \"缺少 $t\"; done"];
     [lines addObject:@"CCBIN=\"${CA_TOOL_OLLVM_CLANG:-clang}\"; \"$CCBIN\" --version >/dev/null 2>&1 && ok \"编译器 $($CCBIN --version | head -1)\" || warn \"编译器不可用: $CCBIN\""];
+
+    // ---- 原生工具链自检：Theos / Swift / OLLVM 都必须是包内 arm64 二进制 ----
+    [lines addObject:@"say '原生工具链自检（Theos / Swift / OLLVM）'"];
+    [lines addObject:@"if [ -f \"$THEOS/makefiles/common.mk\" ]; then ok \"Theos → $THEOS\"; else warn 'Theos makefiles 缺失'; fi"];
+    [lines addObject:@"if command -v swiftc >/dev/null 2>&1; then ok \"Swift → $(command -v swiftc) · $(swiftc --version 2>/dev/null | head -1)\"; else warn 'swiftc 不在 PATH'; fi"];
+    [lines addObject:@"__wb_cc0=\"${CA_TOOL_OLLVM_CLANG:-$(command -v clang)}\"; if [ -x \"$__wb_cc0\" ] || command -v \"$__wb_cc0\" >/dev/null 2>&1; then ok \"OLLVM → $__wb_cc0 · $($__wb_cc0 --version 2>/dev/null | head -1)\"; else warn 'OLLVM clang 不可用'; fi"];
+    // 含 Swift 源码却找不到 swiftc → 直接中止，避免 make 抛一句难懂的 not found。
+    // 用工程源码清单判断（脚本生成时已知），不依赖当前工作目录。
+    BOOL SPHasSwiftSource = NO;
+    for (NSString *rel in project.sourceFiles) {
+        if ([rel.pathExtension.lowercaseString isEqualToString:@"swift"]) { SPHasSwiftSource = YES; break; }
+    }
+    if (SPHasSwiftSource) {
+        [lines addObject:@"if ! command -v swiftc >/dev/null 2>&1; then "
+                      "  warn '工程含 Swift 源码，但工具链里没有 swiftc —— 请到「设置 → 工具链」安装 Swift 组件'; exit 7; "
+                      "fi"];
+    }
 
     // ---- 混淆能力：全部走原生 clang，且必须确认 pass 真的被接受 ----
     // 以前只把 -mllvm -irobf 塞进 ADDITIONAL_CCFLAGS，某些工程/某些 clang 会静默忽略，

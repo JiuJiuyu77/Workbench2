@@ -1,3 +1,10 @@
+## 1.4.29 · Build334
+
+1. **Swift 真正走原生**：构建脚本 PATH 之前漏了 `swift-toolchain/usr/bin`，含 `.swift` 的工程会报 `swiftc: command not found`。现在把 swift 工具链加入 PATH / DYLD_LIBRARY_PATH / LD_LIBRARY_PATH（都在包内，arm64 原生）。
+2. **三套原生工具链自检**：构建开始回显 Theos（`$THEOS/makefiles/common.mk`）、Swift（`swiftc --version`）、OLLVM（`clang --version`）各自的真实路径与版本，便于一眼确认走的是包内二进制而不是系统路径。
+3. **Swift 缺编译器时快速失败**：工程源码含 `.swift` 但 PATH 里没有 `swiftc` → 直接 `exit 7` 并给出「到设置→工具链安装 Swift 组件」的中文提示，不再让 make 抛难懂的 not found。
+4. 版本 1.4.29（334）。
+
 ## 1.4.28 · Build333
 
 1. **构建与混淆全链路原生**：确认整条构建链只用内置 arm64 工具链（bash/make/ldid/OLLVM clang 23），不经过 iSH；`CC/_CC/CXX/_CXX` 全部指向原生 clang。
