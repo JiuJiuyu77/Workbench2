@@ -262,9 +262,9 @@ jobs:
       - name: 核验 ipa 内容
         run: |
           set -euo pipefail
-          du -sh build/device/Workbench.app/Toolchain
-          du -sh build/device/Workbench.app/Toolchain/swift-toolchain || true
-          unzip -l build/*.ipa | grep -c "Toolchain/swift-toolchain" || echo "0 swift entries"
+          ls -lh build/device/Workbench.app/Toolchain.tar.gz
+          test -f build/device/Workbench.app/Toolchain.tar.gz
+          unzip -l build/*.ipa | grep -c "Toolchain.tar.gz" || true
           unzip -l build/*.ipa | tail -1
 
       - name: 上传产物

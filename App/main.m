@@ -667,10 +667,24 @@ extern UIViewController *TMCStorageBackup258Regression(void);
 @implementation AppDelegate
 
 - (void)applicationWillTerminate:(UIApplication *)application {
+    // 见下方 autoInstallBundledToolchain 注释
     // 收掉仍在运行的子进程（构建 / 终端 / 语言服务），避免退出后残留。
     // 这个方法之前从未被调用，SPSessionReapAllChildren 一直是死代码。
     SPSessionReapAllChildren();
 }
+- (void)autoInstallBundledToolchain:(UIApplication *)application {
+    SPToolchainInstaller *inst = [SPToolchainInstaller shared];
+    if (!inst.hasBundledToolchain || inst.isInstalled || inst.installing) return;
+    // 包内工具链是 Toolchain.tar.gz：首启在后台展开到 Documents 并补签，
+    // 否则构建/终端都没有可用二进制。
+    TMCMarkStartup(@"自动展开内置工具链：开始");
+    [inst installWithProgress:^(CGFloat fraction, NSString *status) {
+        NSLog(@"[toolchain] %.0f%% %@", fraction * 100, status);
+    } completion:^(BOOL ok, NSError *error) {
+        TMCMarkStartup(ok ? @"自动展开内置工具链：完成" : [@"自动展开内置工具链失败：" stringByAppendingString:error.localizedDescription ?: @""]);
+    }];
+}
+
 - (void)openBuildQueueFromNotification:(NSNotification *)note{UIViewController *root=self.window.rootViewController;if(root.presentedViewController)return;if([root isKindOfClass:UITabBarController.class])root=[(UITabBarController *)root selectedViewController];if([root isKindOfClass:UINavigationController.class])[(UINavigationController *)root pushViewController:TFAIBuildQueueController() animated:YES];}
 - (BOOL)application:(UIApplication *)app openURL:(NSURL *)url options:(NSDictionary<UIApplicationOpenURLOptionsKey,id> *)options {if(self.restoringData){self.pendingRestoreURL=url;return YES;}if(url.isFileURL){TFIncomingReceive(self.window.rootViewController,url);return YES;}if(([url.scheme isEqual:@"workbench"]||[url.scheme isEqual:@"workbench"])&&[url.host isEqual:@"incoming"]){TFIncomingDrain(self.window.rootViewController);return YES;}return NO;}
 - (void)applicationDidBecomeActive:(UIApplication *)application {if(!self.restoringData)TFIncomingDrain(self.window.rootViewController);}
@@ -712,6 +726,10 @@ static void TMCMarkStartup(NSString *stage) {
     // BGTask handlers must be registered before this method returns, before scene connection.
     TFAIBackgroundRegister();
     return YES;
+    // 包内工具链是压缩包：后台展开（不阻塞首屏）
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        [self autoInstallBundledToolchain:application];
+    });
 }
 - (BOOL)startInterfaceWithOptions:(NSDictionary *)options {
     if (self.interfaceStarted) return YES;

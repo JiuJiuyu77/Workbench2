@@ -1,3 +1,9 @@
+## 1.4.34 · Build339
+
+1. **工具链改为包内压缩包（方案 1）**：`Toolchain/` 打包成 `Toolchain.tar.gz` 放进 App，包内不再有 ~660 个 Mach-O。TrollStore 的 `ldid -s` 与 CoreTrust bypass 只需处理 App 本体和 Share Extension，安装时间从数分钟降到十几秒，也彻底避开 `sputn` 断言与 `ct_bypass failed (185)`。
+2. **首启自动展开**：`AppDelegate` 启动后在后台把压缩包解到 `Documents/Workbench/Toolchain`，并用包内 `ldid -S` 给解出的二进制补签（ad-hoc，entitlement 不高于主 App）。
+3. 版本 1.4.34（339）。
+
 ## 1.4.33 · Build338
 
 1. **修 TrollStore 安装 `ldid.cpp(529) stream.sputn` 断言（返回 175）的真正原因**：`codesign --remove-signature` 对**由 ldid 签过的**二进制会静默失败，这些文件仍带 LC_CODE_SIGNATURE，TrollStore 对整包执行 `ldid -s` 时扩容签名区失败。

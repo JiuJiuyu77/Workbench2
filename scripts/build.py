@@ -181,7 +181,7 @@ info = {
     'CFBundleExecutable': 'Workbench', 'CFBundleIdentifier': args.bundle_id,
     'CFBundleName': 'Workbench', 'CFBundleDisplayName': 'Workbench',
     'CFBundleDevelopmentRegion': 'zh-Hans', 'CFBundleLocalizations': ['zh-Hans', 'en'],
-    'NSCameraUsageDescription': '拍摄照片用于项目文件、截图记录与问题反馈。', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.4.33', 'CFBundleVersion': '338', 'WorkbenchEdition': 'opensource',
+    'NSCameraUsageDescription': '拍摄照片用于项目文件、截图记录与问题反馈。', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.4.34', 'CFBundleVersion': '339', 'WorkbenchEdition': 'opensource',
     'CFBundleDocumentTypes': [{'CFBundleTypeName':'Workbench Files','CFBundleTypeRole':'Editor','LSHandlerRank':'Alternate','LSItemContentTypes':['public.data','public.archive','public.source-code']}],
     'CFBundleURLTypes': [{'CFBundleURLName':'Workbench Incoming','CFBundleURLSchemes':['workbench', 'workbench']}],
     'BGTaskSchedulerPermittedIdentifiers': ['com.HuQing.Workbench.ai.processing'],
@@ -472,8 +472,19 @@ if not args.simulator:
     # 装包必然失败（日志里 WorkbenchShare 和 Workbench 都能签过，
     # 一到 `ldid -s <bundle>` 就 assert）。
     _sign_started = time.time()
-    _purge_unsupported_macho(app)
-    _defat_archives(app)
+    _purge_unsupported_macho(app / 'Toolchain')
+    _defat_archives(app / 'Toolchain')
+
+    # **把工具链打成压缩包**：包内不再有 ~660 个 Mach-O，TrollStore 的
+    # `ldid -s` 与 CoreTrust bypass 只需处理 App 本体与 Share Extension，
+    # 安装时间从「几分钟 + 可能 175/185 失败」降到「十几秒」。
+    # 首次启动由 SPToolchainInstaller 展开到 Documents，再用包内 ldid 补签。
+    _tc_dir = app / 'Toolchain'
+    if _tc_dir.is_dir():
+        _tc_arc = app / 'Toolchain.tar.gz'
+        subprocess.run(['tar', '-czf', str(_tc_arc), '-C', str(app), 'Toolchain'], check=True)
+        shutil.rmtree(_tc_dir)
+        print('Toolchain packed: %s (%.1f MB)' % (_tc_arc.name, _tc_arc.stat().st_size / 1048576.0))
     # 关键：`codesign --remove-signature` 对「由 ldid 签过的」二进制会静默失败，
     # 这些文件随后会让 TrollStore 的 `ldid -s` 命中 sputn 断言（返回 175）。
     # 所以直接按 Mach-O 结构截断 LC_CODE_SIGNATURE（thin + fat 都支持）。
