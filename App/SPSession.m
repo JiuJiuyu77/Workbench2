@@ -91,6 +91,9 @@ void SPSessionReapAllChildren(void) {
 @property (nonatomic, assign) BOOL finished;
 // 同步调用使用独立完成信号，不依赖主队列。
 @property (nonatomic, copy) void (^internalCompletion)(SPCommandResult *);
+/// 运行期间自持有：调用方通常不保存 session，内部回调又是 weak，
+/// 不加这个引用会让对象在 runShell 返回后立刻释放，回调永远不触发。
+@property (nonatomic, strong) SPSession *keepAlive;
 /// AOJIT 试跑用：启动失败时不要通知完成（否则信号量提前释放，回退就废了）
 @property (nonatomic, assign) BOOL suppressLaunchFailureNotify;
 @end
@@ -304,6 +307,7 @@ static NSDictionary<NSString *, NSString *> *SPSanitizeEnvironment(NSDictionary 
     }
 
     self.pid = child;
+    self.keepAlive = self;    // 见 keepAlive 注释：运行期间必须保活
     SPSessionPidAdd(child);   // 登记，供退出时清理
     self.outFd = pfd[0];
     self.errFd = efd[0];
@@ -441,6 +445,8 @@ static NSDictionary<NSString *, NSString *> *SPSanitizeEnvironment(NSDictionary 
     }
     self.result = r;
     [self finishNotifying];
+    // 回调已经派发出去，这里解除自持有（若调用方也没保存，对象在此释放）。
+    self.keepAlive = nil;
 }
 
 - (void)finishNotifying {
@@ -478,6 +484,11 @@ static NSDictionary<NSString *, NSString *> *SPSanitizeEnvironment(NSDictionary 
 + (NSString *)resolveShell {
     static NSString *cached;
     static dispatch_once_t once;
+    // 缓存值失效（App 更新后路径变了、或被清理）时重新解析
+    if (cached.length && ![NSFileManager.defaultManager isExecutableFileAtPath:cached]) {
+        cached = nil;
+        once = 0;
+    }
     dispatch_once(&once, ^{
         NSFileManager *fm = NSFileManager.defaultManager;
         NSMutableArray<NSString *> *cands = [NSMutableArray array];
@@ -510,7 +521,13 @@ static NSDictionary<NSString *, NSString *> *SPSanitizeEnvironment(NSDictionary 
         for (NSString *c in cands) {
             if ([fm isExecutableFileAtPath:c]) { cached = c; break; }
         }
-        if (!cached) cached = @"/bin/sh";
+        // 找不到任何包内 shell 时不要把这个兜底值缓存下来：
+        // 曾经出现过首次调用发生在工具链还没落盘时，于是 /bin/sh 被永久缓存，
+        // 之后所有子进程都在沙盒里 spawn 失败（表现就是「构建起不来」）。
+        if (!cached) {
+            SPLog(@"[!] 没有找到可用的包内 shell，本次回退 /bin/sh（不缓存）");
+            return @"/bin/sh";
+        }
         SPLog(@"使用 shell：%@", cached);
     });
     return cached;

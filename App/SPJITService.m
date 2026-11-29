@@ -127,19 +127,20 @@ extern char **environ;
 
     const char *argv[] = { sh.fileSystemRepresentation, "-c", cmd.UTF8String, NULL };
 
-    // helper 用 persona 托管（迁移自 TrollAgent CLaunch）：
-    // helper 自己带 get-task-allow / platform-application，但它能不能拿到
-    // 可执行内存取决于**以什么身份跑**。主 App 不是 root 时，用 persona 99
-    // 单独把 helper 提到 root，主进程身份保持不变。
-    // 不支持 persona 的系统上保持原样（NULL attr），不影响启动。
-    // helper 以当前身份（501）运行：TrollStore 下提权无意义，签名一致才是关键。
-    int rc = posix_spawn(&child, sh.fileSystemRepresentation, &actions, NULL, (char **)argv, environ);
+    // helper 以当前身份（501）运行：TrollStore 非越狱下提权无意义，
+    // dyld/AMFI 只认「签名与主 App 一致、entitlement 不更高」。
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF);
+    posix_spawnattr_setpgroup(&attr, 0);
+    int rc = posix_spawn(&child, sh.fileSystemRepresentation, &actions, &attr, (char **)argv, environ);
+    posix_spawnattr_destroy(&attr);
     posix_spawn_file_actions_destroy(&actions);
 
     if (rc != 0) {
         self.state = SPJITServiceStateFailed;
-        SPLog(@"JIT 子进程：posix_spawn 失败 errno=%d (%s) shell=%@ helper=%@",
-              errno, strerror(errno), sh, helper);
+        SPLog(@"JIT 子进程：posix_spawn 失败 rc=%d (%s) shell=%@ helper=%@",
+              rc, strerror(rc), sh, helper);
         return;
     }
     self.helperPid = child;

@@ -1,3 +1,10 @@
+## 1.4.31 · Build336
+
+1. **修「构建起不来 / 一直转圈」的真凶：SPSession 提前释放**。`SPBuilder` / `SPNativeExec` 调用 `runShell:` 后并不保存 session，而内部回调全是 `__weak`，对象一旦释放就再也没有 `onFinish`。现在运行期间 `keepAlive` 自持有，结束后解除。
+2. **修 `resolveShell` 永久缓存 `/bin/sh`**：首次调用若发生在工具链尚未落盘时，会把兜底 `/bin/sh` 永久缓存，之后所有子进程都在沙盒里起不来。现在兜底值不缓存，且缓存路径失效时自动重新解析。
+3. **JIT helper 加固**：spawn 时设置独立进程组 + SIGPIPE 默认处理；失败日志改用 `posix_spawn` 的返回码（`errno` 在该 API 上不可靠）。
+4. 版本 1.4.31（336）。
+
 ## 1.4.30 · Build335
 
 1. **子进程统一继承 501**：移除 persona 提权（TrollStore 非越狱下子进程拿 root 也没有意义，反而会让失败形式变成"被内核杀掉"）。`SPProcessGuard.preferredIdentity` 恒返回继承，`applyRootPersonaToAttr` 直接返回 NO，JIT helper 也改为普通 spawn。
