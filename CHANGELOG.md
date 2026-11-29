@@ -1,3 +1,9 @@
+## 1.4.35 · Build340
+
+1. **修「工具链展开完成、bin 0 个」**：打包时用了 `tar -C <app> Toolchain`，压缩包里多了一层 `Toolchain/` 前缀，首启解到 Documents 后变成 `Documents/.../Toolchain/Toolchain/...`，于是所有工具都判定缺失、`resolveShell` 只能回退 `/bin/sh`（errno 2）。改为 `tar -C <app>/Toolchain .`，解压即平铺。
+2. **环境自检改用实际安装目录**：工具链现在是 `Toolchain.tar.gz` + 首启解到 Documents，健康检查不再只看 `Workbench.app/Toolchain`。
+3. 版本 1.4.35（340）。
+
 ## 1.4.34 · Build339
 
 1. **工具链改为包内压缩包（方案 1）**：`Toolchain/` 打包成 `Toolchain.tar.gz` 放进 App，包内不再有 ~660 个 Mach-O。TrollStore 的 `ldid -s` 与 CoreTrust bypass 只需处理 App 本体和 Share Extension，安装时间从数分钟降到十几秒，也彻底避开 `sputn` 断言与 `ct_bypass failed (185)`。

@@ -118,7 +118,8 @@ static BOOL WBFileExists(NSString *p) {
                                    hint:root.length ? nil : @"安装包可能损坏，请重新安装"]];
 
     // 2. SDK（内置 Toolchain/sdks，Theos 直接使用）
-    NSString *tc = [root stringByAppendingPathComponent:@"Toolchain"];
+    // 工具链现在是包内 Toolchain.tar.gz，首启解到 Documents：检查实际安装目录。
+    NSString *tc = [SPToolchainInstaller shared].installRoot ?: [root stringByAppendingPathComponent:@"Toolchain"];
     if (!WBPathIsDir(tc)) tc = root;
     NSString *sdks = [tc stringByAppendingPathComponent:@"sdks"];
     NSMutableArray<NSString *> *sdkVersions = [NSMutableArray array];
