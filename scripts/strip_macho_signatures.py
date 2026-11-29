@@ -111,7 +111,7 @@ def strip_fat(data: bytes):
     return bytes(out), True
 
 
-def main(root):
+def main(root, excludes=()):
     total = changed = failed = 0
     targets = []
     if os.path.isfile(root):
@@ -120,9 +120,12 @@ def main(root):
         for dirpath, _, files in os.walk(root):
             for name in files:
                 targets.append(os.path.join(dirpath, name))
+    skip = {os.path.realpath(x) for x in excludes}
     for path in targets:
             if os.path.islink(path):
                 continue
+            if os.path.realpath(path) in skip:
+                continue   # 这些稍后由 codesign 重新签名，不要动
             try:
                 with open(path, "rb") as fh:
                     blob = fh.read()
@@ -150,4 +153,7 @@ def main(root):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "build/device/Workbench.app"))
+    args = sys.argv[1:]
+    root = args[0] if args else "build/device/Workbench.app"
+    excludes = [a for a in args[1:] if a]
+    sys.exit(main(root, excludes))

@@ -478,7 +478,11 @@ if not args.simulator:
     # 这些文件随后会让 TrollStore 的 `ldid -s` 命中 sputn 断言（返回 175）。
     # 所以直接按 Mach-O 结构截断 LC_CODE_SIGNATURE（thin + fat 都支持）。
     _strip = ROOT / 'scripts' / 'strip_macho_signatures.py'
-    _r = subprocess.run([sys.executable, str(_strip), str(app)],
+    # 这三个稍后由 codesign 重新签名，先跳过（否则截断后 codesign 可能报错）
+    _excl = [str(app / 'bin' / 'spark-jitd'),
+             str(share / 'WorkbenchShare'),
+             str(app / ('Workbench'))]
+    _r = subprocess.run([sys.executable, str(_strip), str(app)] + [e for e in _excl if Path(e).exists()],
                         capture_output=True, text=True)
     print(_r.stdout.strip() or _r.stderr.strip() or 'strip_macho_signatures: 无输出')
     print('Mach-O unsigned (whole bundle) in %.1fs' % (time.time() - _sign_started))
