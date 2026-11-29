@@ -1,3 +1,9 @@
+## 1.4.33 · Build338
+
+1. **修 TrollStore 安装 `ldid.cpp(529) stream.sputn` 断言（返回 175）的真正原因**：`codesign --remove-signature` 对**由 ldid 签过的**二进制会静默失败，这些文件仍带 LC_CODE_SIGNATURE，TrollStore 对整包执行 `ldid -s` 时扩容签名区失败。
+2. 新增 `scripts/strip_macho_signatures.py`：按 Mach-O 结构直接截断到 `dataoff` 并把 LC_CODE_SIGNATURE 清零，支持 thin 与 fat（含 fat64）。构建时用它替代 codesign 剥离，再重新签名 helper / Share Extension / 主程序。
+3. 版本 1.4.33（338）。
+
 ## 1.4.32 · Build337
 
 1. **放弃方案 B（busybox）**：移除 `scripts/fetch_busybox.sh` 与对应 CI 步骤，执行层回到「原生优先 + iSH 兜底」。

@@ -6,6 +6,7 @@ import pathlib
 import plistlib
 import shutil
 import subprocess
+import sys
 import tarfile
 import zipfile
 import hashlib
@@ -180,7 +181,7 @@ info = {
     'CFBundleExecutable': 'Workbench', 'CFBundleIdentifier': args.bundle_id,
     'CFBundleName': 'Workbench', 'CFBundleDisplayName': 'Workbench',
     'CFBundleDevelopmentRegion': 'zh-Hans', 'CFBundleLocalizations': ['zh-Hans', 'en'],
-    'NSCameraUsageDescription': '拍摄照片用于项目文件、截图记录与问题反馈。', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.4.32', 'CFBundleVersion': '337', 'WorkbenchEdition': 'opensource',
+    'NSCameraUsageDescription': '拍摄照片用于项目文件、截图记录与问题反馈。', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.4.33', 'CFBundleVersion': '338', 'WorkbenchEdition': 'opensource',
     'CFBundleDocumentTypes': [{'CFBundleTypeName':'Workbench Files','CFBundleTypeRole':'Editor','LSHandlerRank':'Alternate','LSItemContentTypes':['public.data','public.archive','public.source-code']}],
     'CFBundleURLTypes': [{'CFBundleURLName':'Workbench Incoming','CFBundleURLSchemes':['workbench', 'workbench']}],
     'BGTaskSchedulerPermittedIdentifiers': ['com.HuQing.Workbench.ai.processing'],
@@ -473,14 +474,14 @@ if not args.simulator:
     _sign_started = time.time()
     _purge_unsupported_macho(app)
     _defat_archives(app)
-    _machos = [p for p in app.rglob('*')
-               if p.is_file() and not p.is_symlink() and _macho(p)]
-    def _sign_one(path):
-        subprocess.run(['codesign', '--remove-signature', str(path)],
-                       check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-        list(pool.map(_sign_one, _machos))
-    print('Mach-O unsigned (whole bundle): %d in %.1fs' % (len(_machos), time.time() - _sign_started))
+    # 关键：`codesign --remove-signature` 对「由 ldid 签过的」二进制会静默失败，
+    # 这些文件随后会让 TrollStore 的 `ldid -s` 命中 sputn 断言（返回 175）。
+    # 所以直接按 Mach-O 结构截断 LC_CODE_SIGNATURE（thin + fat 都支持）。
+    _strip = ROOT / 'scripts' / 'strip_macho_signatures.py'
+    _r = subprocess.run([sys.executable, str(_strip), str(app)],
+                        capture_output=True, text=True)
+    print(_r.stdout.strip() or _r.stderr.strip() or 'strip_macho_signatures: 无输出')
+    print('Mach-O unsigned (whole bundle) in %.1fs' % (time.time() - _sign_started))
 
     # 剥离后重新签名需要携带 entitlements 的两个嵌套组件（主程序在下一行统一签）。
     if '_helper' in globals() and pathlib.Path(_helper).is_file():
