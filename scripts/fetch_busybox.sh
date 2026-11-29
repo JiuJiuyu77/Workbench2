@@ -12,7 +12,7 @@ TC="${1:-BundledToolchain}"
 PIN="${BUSYBOX_PIN:-master}"
 WORK="${RUNNER_TEMP:-/tmp}/busybox-apple"
 
-echo "==> busybox: 目标目录 $TC，pin=$PIN"
+echo "==> busybox: 目标目录 ${TC}，pin=${PIN}"
 [ -d "$TC" ] || { echo "!! 找不到工具链目录：$TC"; exit 1; }
 
 rm -rf "$WORK"

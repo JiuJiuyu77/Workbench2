@@ -4,9 +4,9 @@
 //
 
 #import "SPNativeExec.h"
-#import "SPToolchainInstaller.h"
-#import "SPSession.h"
-#import "SPCompat.h"
+#import "../../SPToolchainInstaller.h"
+#import "../../SPSession.h"
+#import "../../SPCompat.h"
 
 /// 取命令的第一个 token（去掉前导空白与环境变量前缀）。
 static NSString *SPNativeFirstToken(NSString *command) {

@@ -499,7 +499,7 @@ static void DiscardUnstartedTask(struct task *task){
                     Main(^{completion(nativeResult, nil);});
                     return;
                 }
-                SPLog(@"[exec] 原生执行未成功（exit=%ld %@），回退 iSH", (long)code,
+                NSLog(@"[exec] 原生执行未成功（exit=%ld %@），回退 iSH", (long)code,
                       nativeError.localizedDescription ?: @"");
                 dispatch_async(self.queue, ^{
                     [self executeViaISH:command session:session timeout:timeout output:output completion:completion];
