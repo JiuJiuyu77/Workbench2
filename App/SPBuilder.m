@@ -329,7 +329,7 @@
     if (options.signWithLdid) {
         [lines addObject:@"if command -v ldid >/dev/null 2>&1; then"];
         [lines addObject:@"  say '补签（ldid -S）'"];
-        [lines addObject:@"  find .theos/obj -name '*.dylib' -o -name '*.app' -prune 2>/dev/null | while read f; do ldid -S \"$f\" 2>/dev/null && ok \"sign $f\" || true; done"];
+        [lines addObject:@"  find .theos/obj .theos/_ -type f \( -name '*.dylib' -o -path '*/MacOS/*' \) 2>/dev/null | while read f; do ldid -S \"$f\" 2>/dev/null && ok \"sign $f\" || true; done"];
         [lines addObject:@"else"];
         [lines addObject:@"  warn '没有 ldid，跳过补签'"];
         [lines addObject:@"fi"];

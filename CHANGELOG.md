@@ -1,3 +1,9 @@
+## 1.4.38 · Build343
+
+1. **补签表达式优先级错误**：`find .theos/obj -name '*.dylib' -o -name '*.app' -prune` 里 `-o` 把条件切成两半，实际只匹配 dylib，`.app` 的 prune 分支永远不成立；且只扫 `.theos/obj`，staging 目录 `.theos/_` 完全没签。
+   - 改为 `find .theos/obj .theos/_ -type f \( -name '*.dylib' -o -path '*/MacOS/*' \)`，dylib 与 app 内主二进制都覆盖。
+2. 版本 1.4.38（343）。
+
 ## 1.4.37 · Build342
 
 1. **修构建环境变量：`SPARK_ROOT` 探测判据过期**。脚本原先只认 `usr/bin/clang-16` 或 `usr/lib/llvm-16/bin/clang`，而当前工具链主力是 `ollvm/bin/clang`，探测失败后落到兜底分支，PATH 指向 `$SPARK_TC/usr/bin` 等并不存在的目录 → `make`/`ldid`/`perl` 全部 "command not found"。
