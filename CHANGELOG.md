@@ -1,3 +1,9 @@
+## 1.4.26 · Build331
+
+1. **原生优先执行（A）**：新增 `SPNativeExec`。`TFAIISHRuntime execute:` 先看命令首个 token 能否在工具链 PATH 里找到**原生 arm64** 可执行文件；能就直连 `SPSession` 跑（`git / curl / jq / rg / zip / file / make / clang` 等全部不再进 iSH），失败或 `exit=127` 自动回退 iSH，结果字典保持同构（`environment=native_arm64`）。
+2. **内置 busybox（B）**：新增 `scripts/fetch_busybox.sh`，从 `xerub/busybox-apple` 编译 iOS arm64 单文件 busybox，安装到 `Toolchain/bin` 并生成常用 applet 符号链接（ls/cat/grep/sed/awk/find/tar/ps…）。CI 步骤为 `continue-on-error`，编不出来不影响发版。
+3. 版本 1.4.26（331）。
+
 ## 1.4.25 · Build330
 
 1. **修复 TrollStore 安装失败 `ldid.cpp(529) stream.sputn` 断言（返回 175）**：以前只在 `app/Toolchain` 内剥离构建机 ad-hoc 签名，`Resources/FLEXPlugin/FLEX++-*.dylib`、`Resources/VendorFrameworks/*.framework`、iSH / Terminal 等预编译二进制仍带签名；TrollStore 对整包执行 `ldid -s` 时扩容 `LC_CODE_SIGNATURE` 失败。现在**对整个 bundle** 做 `codesign --remove-signature`，再重新签名 helper / Share Extension / 主程序。

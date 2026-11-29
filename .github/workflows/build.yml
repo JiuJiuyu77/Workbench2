@@ -223,6 +223,12 @@ jobs:
       - name: 内嵌 ldid / Orion / ccache
         run: bash scripts/prepare_bundle_extras.sh BundledToolchain
 
+      # 原生 coreutils：让 ls/cat/grep/sed/awk 走 arm64，不再进 iSH 的 x86 解释器。
+      # 实验性步骤：编出来就用，编不出来不影响发版（终端会保持 iSH 兜底）。
+      - name: 内置 busybox（原生 coreutils，实验性）
+        continue-on-error: true
+        run: bash scripts/fetch_busybox.sh BundledToolchain
+
       - name: 从 iOS 软件源补 perl / make / dpkg / cctools / tapi
         run: bash scripts/fetch_ios_tools.sh BundledToolchain
 

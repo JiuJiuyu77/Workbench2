@@ -7,6 +7,7 @@
 // Uses the public/internal C interfaces of OpenMinis/ish-arm64 (GPL-3.0).
 // Boot/PTY integration structure researched in OpenMinis and Kelivo;
 // see Vendor/iSH/DYLIX-NOTICE.md for pinned source, patches and licenses.
+#import "SPNativeExec.h"
 #import "TFAIISHRuntime.h"
 #import "TFAIISHEnvironment.h"
 #import "../Permissions/TFAIPolicy.h"
@@ -483,8 +484,35 @@ static void DiscardUnstartedTask(struct task *task){
 #endif
 }
 - (void)execute:(NSString *)command session:(NSString *)session timeout:(NSTimeInterval)timeout output:(void (^)(NSData *))output completion:(void (^)(NSDictionary *,NSError *))completion{
-    dispatch_async(self.queue,^{NSError *e=nil;
+    dispatch_async(self.queue,^{
         if(![command isKindOfClass:NSString.class]||!command.length||[command lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>64*1024||[command rangeOfString:[NSString stringWithFormat:@"%C",(unichar)0]].location!=NSNotFound){Main(^{completion(nil,ISHError(@"命令为空、包含空字符或超过 64 KiB"));});return;}
+
+        // ── 原生优先 ──────────────────────────────────────────────
+        // 首个 token 能在工具链 PATH 里找到原生 arm64 二进制时，直接用 SPSession 跑，
+        // 不再进 iSH（x86 解释执行，慢一个量级）。失败或 exit=127 时自动回退，语义不变。
+        if ([SPNativeExec canRunNatively:command]) {
+            NSTimeInterval seconds = isfinite(timeout) ? MAX(1, MIN(timeout, 600)) : 120;
+            [SPNativeExec runShell:command timeout:seconds output:output completion:^(NSDictionary *nativeResult, NSError *nativeError) {
+                NSInteger code = [nativeResult[@"exit_code"] integerValue];
+                if (!nativeError && code != 127) {
+                    [self setState:@"命令已结束" session:session];
+                    Main(^{completion(nativeResult, nil);});
+                    return;
+                }
+                SPLog(@"[exec] 原生执行未成功（exit=%ld %@），回退 iSH", (long)code,
+                      nativeError.localizedDescription ?: @"");
+                dispatch_async(self.queue, ^{
+                    [self executeViaISH:command session:session timeout:timeout output:output completion:completion];
+                });
+            }];
+            return;
+        }
+        [self executeViaISH:command session:session timeout:timeout output:output completion:completion];
+    });
+}
+
+- (void)executeViaISH:(NSString *)command session:(NSString *)session timeout:(NSTimeInterval)timeout output:(void (^)(NSData *))output completion:(void (^)(NSDictionary *,NSError *))completion{
+    dispatch_async(self.queue,^{NSError *e=nil;
         if(![self prepare:session error:&e]){Main(^{completion(nil,e);});return;}
         NSUInteger active=0;for(WorkbenchISHJob *j in self.jobs.allValues)if(!j.terminal)active++;if(active>=ProcessConcurrencyLimit()){Main(^{completion(nil,ISHError([NSString stringWithFormat:@"已有 %lu 个 Linux 任务运行，请等待或取消后再试。",(unsigned long)ProcessConcurrencyLimit()]));});return;}
         WorkbenchISHJob *job=[WorkbenchISHJob new];job.session=session;job.key=SessionKey(session);job.tail=[NSMutableData new];job.command=command;job.output=output;job.completion=completion;
