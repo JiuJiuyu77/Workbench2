@@ -5,6 +5,7 @@
 #import "SPToolchainInstaller.h"
 #import "SPCompat.h"
 #import "ArchiveImport.h"
+#import "SPSession.h"
 #import "../Vendor/libarchive-headers/archive.h"
 #import "../Vendor/libarchive-headers/archive_entry.h"
 #import <dlfcn.h>
