@@ -924,4 +924,129 @@ static BOOL SPLinkStaysInside(NSString *destination, NSString *target, NSString 
     [[NSUserDefaults standardUserDefaults] removeObjectForKey:kInstalledVersionKey];
 }
 
+
+#pragma mark - 自检 / 自动修复
+
+- (NSArray<NSString *> *)healChecksInRoot:(NSString *)root repairs:(NSMutableArray<NSString *> *)repairs {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    // ① 可执行位（zip/tar 经 TrollStore 安装后经常丢）
+    NSMutableArray<NSString *> *dirs = [NSMutableArray array];
+    for (NSString *rel in @[@"helpers", @"bin", @"usr/bin", @"ollvm/bin",
+                            @"theos-root/usr/bin", @"reverse/bin", @"ios-tools/usr/bin"]) {
+        [dirs addObject:[root stringByAppendingPathComponent:rel]];
+    }
+    NSInteger fixed = 0;
+    for (NSString *d in dirs) {
+        NSArray *list = [fm contentsOfDirectoryAtPath:d error:NULL];
+        for (NSString *f in list ?: @[]) {
+            NSString *p = [d stringByAppendingPathComponent:f];
+            BOOL isDir = NO;
+            if (![fm fileExistsAtPath:p isDirectory:&isDir] || isDir) continue;
+            if ([fm isExecutableFileAtPath:p]) continue;
+            if ([fm setAttributes:@{NSFilePosixPermissions: @(0755)} ofItemAtPath:p error:NULL]) fixed++;
+        }
+    }
+    if (fixed > 0) [repairs addObject:[NSString stringWithFormat:@"恢复可执行位 %ld 个", (long)fixed]];
+
+    // ② theos-full 缺 makefiles（平铺布局打包后常见）
+    NSString *tf = [root stringByAppendingPathComponent:@"theos-full"];
+    NSString *tfCommon = [tf stringByAppendingPathComponent:@"makefiles/common.mk"];
+    if (![fm fileExistsAtPath:tfCommon]) {
+        NSString *flatCommon = [root stringByAppendingPathComponent:@"makefiles/common.mk"];
+        if ([fm fileExistsAtPath:flatCommon]) {
+            [fm createDirectoryAtPath:tf withIntermediateDirectories:YES attributes:nil error:NULL];
+            NSString *dstMk = [tf stringByAppendingPathComponent:@"makefiles"];
+            [fm removeItemAtPath:dstMk error:NULL];
+            if ([fm copyItemAtPath:[root stringByAppendingPathComponent:@"makefiles"] toPath:dstMk error:NULL]) {
+                [repairs addObject:@"重建 theos-full/makefiles"];
+            }
+        }
+    }
+
+    // ③ ldid：标准位置找不到就在根目录里搜一份
+    NSArray *ldidCands = @[[root stringByAppendingPathComponent:@"helpers/ldid"],
+                           [root stringByAppendingPathComponent:@"theos-root/usr/bin/ldid"],
+                           [root stringByAppendingPathComponent:@"usr/bin/ldid"],
+                           [root stringByAppendingPathComponent:@"bin/ldid"]];
+    BOOL hasLdid = NO;
+    for (NSString *p in ldidCands) if ([fm isExecutableFileAtPath:p]) { hasLdid = YES; break; }
+    if (!hasLdid) [repairs addObject:@"缺少 ldid（补签会被跳过）"];
+
+    // ④ SDK
+    NSString *sdks = [tf stringByAppendingPathComponent:@"sdks"];
+    NSArray *sdkList = [fm contentsOfDirectoryAtPath:sdks error:NULL];
+    if (sdkList.count == 0) {
+        NSArray *flat = [fm contentsOfDirectoryAtPath:[root stringByAppendingPathComponent:@"sdks"] error:NULL];
+        if (flat.count > 0) {
+            [fm createDirectoryAtPath:sdks withIntermediateDirectories:YES attributes:nil error:NULL];
+            for (NSString *x in flat) {
+                NSString *from = [[root stringByAppendingPathComponent:@"sdks"] stringByAppendingPathComponent:x];
+                NSString *to = [sdks stringByAppendingPathComponent:x];
+                if ([fm fileExistsAtPath:to]) continue;
+                [fm copyItemAtPath:from toPath:to error:NULL];
+            }
+            [repairs addObject:[NSString stringWithFormat:@"注入 SDK %lu 个", (unsigned long)flat.count]];
+        } else {
+            [repairs addObject:@"没有 iOS SDK（需在「设置 → SDK」导入）"];
+        }
+    }
+    return repairs;
+}
+
+- (void)selfHealWithProgress:(SPInstallProgress)progress
+                  completion:(SPSelfHealCompletion)completion {
+    NSMutableArray<NSString *> *repairs = [NSMutableArray array];
+    void (^finish)(BOOL, NSError *) = ^(BOOL ok, NSError *err) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) completion(ok, repairs.copy, err);
+        });
+    };
+
+    if (!self.hasBundledToolchain) {
+        finish(NO, [NSError errorWithDomain:@"WB" code:1 userInfo:@{
+            NSLocalizedDescriptionKey: @"这个包没带工具链资源，无法自动修复"}]);
+        return;
+    }
+
+    void (^healNow)(void) = ^{
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            NSString *root = self.installRoot;
+            [self healChecksInRoot:root repairs:repairs];
+            // 关键文件仍缺（make / clang / makefiles）→ 整包重装
+            NSFileManager *fm = NSFileManager.defaultManager;
+            BOOL ok = [fm isExecutableFileAtPath:[self.baseBinDir stringByAppendingPathComponent:@"make"]]
+                   || [fm isExecutableFileAtPath:[self.binDir stringByAppendingPathComponent:@"make"]];
+            BOOL hasTheos = [fm fileExistsAtPath:[self.theosPath stringByAppendingPathComponent:@"makefiles/common.mk"]];
+            if (!ok || !hasTheos) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [repairs addObject:@"关键文件缺失 → 重新展开工具链"];
+                    [self reinstallWithProgress:progress completion:^(BOOL rok, NSError *err) {
+                        if (!rok) { finish(NO, err); return; }
+                        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                            [self healChecksInRoot:self.installRoot repairs:repairs];
+                            finish(YES, nil);
+                        });
+                    }];
+                });
+                return;
+            }
+            finish(YES, nil);
+        });
+    };
+
+    if (self.installing) { finish(NO, [NSError errorWithDomain:@"WB" code:2 userInfo:@{
+        NSLocalizedDescriptionKey: @"正在安装/展开，稍后再试"}]); return; }
+    if (!self.isInstalled) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [repairs addObject:@"工具链未安装 → 开始展开"];
+            [self installWithProgress:progress completion:^(BOOL ok, NSError *err) {
+                if (!ok) { finish(NO, err); return; }
+                healNow();
+            }];
+        });
+    } else {
+        healNow();
+    }
+}
+
 @end

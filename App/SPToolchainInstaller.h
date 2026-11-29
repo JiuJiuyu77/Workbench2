@@ -45,6 +45,16 @@ typedef void (^SPInstallCompletion)(BOOL ok, NSError *_Nullable error);
 - (void)installWithProgress:(nullable SPInstallProgress)progress
                  completion:(SPInstallCompletion)completion;
 
+/// 自检并自动修复（后台执行）：
+///   ① 关键文件缺失/不完整 → 重新展开包内工具链
+///   ② 可执行位丢失 → chmod 0755
+///   ③ theos-full 目录缺 makefiles → 从平铺目录重建
+///   ④ ldid 不在标准位置 → 全根目录搜索并登记
+/// 返回修复动作列表（人话），供日志/UI 展示。
+typedef void (^SPSelfHealCompletion)(BOOL ok, NSArray<NSString *> *repairs, NSError *_Nullable error);
+- (void)selfHealWithProgress:(nullable SPInstallProgress)progress
+                  completion:(SPSelfHealCompletion)completion;
+
 /// 强制作废并重装
 - (void)reinstallWithProgress:(nullable SPInstallProgress)progress
                    completion:(SPInstallCompletion)completion;

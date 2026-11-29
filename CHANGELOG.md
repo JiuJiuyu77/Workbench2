@@ -1,3 +1,20 @@
+## 1.4.39 · Build344
+
+**新增：工具链自检 + 自动修复**（`SPToolchainInstaller -selfHealWithProgress:completion:`）
+
+首启展开完成后立即自检，发现问题就地修，不再只丢一句 warn 让用户自己猜：
+
+1. **可执行位丢失** → 对 `helpers`、`bin`、`usr/bin`、`ollvm/bin`、`theos-root/usr/bin`、`reverse/bin`、`ios-tools/usr/bin` 全量补 `chmod 0755`（TrollStore 装包后 zip 解出的文件经常没有 +x，直接导致 `make: Permission denied`）。
+2. **`theos-full/makefiles` 缺失**（平铺打包常见）→ 从根目录的 `makefiles` 整份复制重建。
+3. **SDK 未注入** → 顶层 `sdks/` 里的 SDK 复制进 `theos-full/sdks`。
+4. **`ldid` 不在标准位置** → 四个候选路径逐个探测，缺了就在报告里明确写出来。
+5. **关键文件仍缺（make / common.mk）** → 自动重装整包，再跑一轮修复。
+6. 修复结果汇总进启动日志 `[selfheal] 完成 -> 恢复可执行位 N 个；注入 SDK 1 个`。
+
+顺带修 `TMCBundleAudit`：包内是 `Toolchain.tar.gz` 时不再对 `Toolchain/…` 条目报「缺资源」。
+
+版本 1.4.39（344）。
+
 ## 1.4.38 · Build343
 
 1. **补签表达式优先级错误**：`find .theos/obj -name '*.dylib' -o -name '*.app' -prune` 里 `-o` 把条件切成两半，实际只匹配 dylib，`.app` 的 prune 分支永远不成立；且只扫 `.theos/obj`，staging 目录 `.theos/_` 完全没签。

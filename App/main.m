@@ -682,6 +682,13 @@ extern UIViewController *TMCStorageBackup258Regression(void);
         NSLog(@"[toolchain] %.0f%% %@", fraction * 100, status);
     } completion:^(BOOL ok, NSError *error) {
         TMCMarkStartup(ok ? @"自动展开内置工具链：完成" : [@"自动展开内置工具链失败：" stringByAppendingString:error.localizedDescription ?: @""]);
+        if (!ok) return;
+        // 展开完立刻自检并修：可执行位 / theos-full makefiles / SDK 注入 / ldid 定位
+        [inst selfHealWithProgress:nil completion:^(BOOL hok, NSArray<NSString *> *repairs, NSError *herr) {
+            NSString *msg = repairs.count ? [repairs componentsJoinedByString:@"；"] : @"无需修复";
+            NSLog(@"[selfheal] %@ -> %@", hok ? @"完成" : @"失败", msg);
+            TMCMarkStartup([@"工具链自检：" stringByAppendingString:msg]);
+        }];
     }];
 }
 
@@ -698,6 +705,13 @@ static void TMCBundleAudit(void) {
                           @"Toolchain/theos-full/bin/logos.pl",
                           @"Toolchain/reverse/bin/mt-macho",
                           @"bin/spark-jitd"];
+    // 1.4.35 起工具链改成 Toolchain.tar.gz 打包，包里没有 Toolchain/ 目录：
+    // 有压缩包时跳过这些条目，否则启动日志会天天报"缺资源"。
+    if ([NSFileManager.defaultManager fileExistsAtPath:[bundle stringByAppendingPathComponent:@"Toolchain.tar.gz"]]) {
+        required = [required filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSString *p, NSDictionary *b) {
+            return ![p hasPrefix:@"Toolchain/"];
+        }]];
+    }
     NSMutableArray *missing = [NSMutableArray array];
     for (NSString *relative in required) {
         if (![NSFileManager.defaultManager fileExistsAtPath:[bundle stringByAppendingPathComponent:relative]]) {
