@@ -1,3 +1,12 @@
+## 1.4.32 · Build337
+
+1. **放弃方案 B（busybox）**：移除 `scripts/fetch_busybox.sh` 与对应 CI 步骤，执行层回到「原生优先 + iSH 兜底」。
+2. **修临时构建脚本的两个隐患**：
+   - 文件名改为 `wb-exec-<pid>-<seq>-<时间>.sh`，同一秒内并发不会再互相覆盖；
+   - 删除时机从「固定 5 秒后」改为「会话 onFinish / internalCompletion 之后」——系统繁忙时子进程晚读到脚本也不会因文件已被删而报 `No such file or directory`。
+3. **裸命令名按 PATH 解析**：`posix_spawn` 不做 PATH 搜索，而 AOJIT 直连与脚本包装会传 `clang` 这类裸名，之前会 ENOENT；现在先解析成绝对路径再 spawn。
+4. 版本 1.4.32（337）。
+
 ## 1.4.31 · Build336
 
 1. **修「构建起不来 / 一直转圈」的真凶：SPSession 提前释放**。`SPBuilder` / `SPNativeExec` 调用 `runShell:` 后并不保存 session，而内部回调全是 `__weak`，对象一旦释放就再也没有 `onFinish`。现在运行期间 `keepAlive` 自持有，结束后解除。

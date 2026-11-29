@@ -169,6 +169,14 @@ static NSDictionary<NSString *, NSString *> *SPSanitizeEnvironment(NSDictionary 
 
 - (int)launch:(NSString *)exe args:(NSArray<NSString *> *)args {
     if (self.isRunning) return -1;
+    // 裸命令名（不含 "/"）先按 PATH 解析成绝对路径：
+    // posix_spawn 不做 PATH 搜索，直接传 "clang" 会 ENOENT，
+    // 而调用方（AOJIT 直连、脚本包装）经常传裸名。
+    if (exe.length && ![exe containsString:@"/"]) {
+        NSString *resolved = [SPUtil findExecutable:@[exe] searchDirs:
+                              [self.environment[@"PATH"] componentsSeparatedByString:@":"]];
+        if (resolved.length) exe = resolved;
+    }
 
     int pfd[2], efd[2];
     // pipe 失败必须走完成回调：否则调用方（构建流程）会一直等 onFinish，
@@ -578,8 +586,13 @@ static NSDictionary<NSString *, NSString *> *SPSanitizeEnvironment(NSDictionary 
         }
     }
 
+    // 文件名必须唯一：timestampSlug 只精确到秒，构建与探测如果是同一秒发起，
+    // 两个会话会写同一个文件、互相覆盖脚本（表现为随机失败、日志对不上）。
+    static NSUInteger wbScriptSeq = 0;
+    NSUInteger seq = ++wbScriptSeq;
     NSString *tmpScript = [NSTemporaryDirectory() stringByAppendingPathComponent:
-                           [NSString stringWithFormat:@"wb-exec-%@.sh", [SPUtil timestampSlug]]];
+                           [NSString stringWithFormat:@"wb-exec-%d-%lu-%@.sh",
+                            (int)getpid(), (unsigned long)seq, [SPUtil timestampSlug]]];
     NSError *writeErr = nil;
     [body writeToFile:tmpScript atomically:YES encoding:NSUTF8StringEncoding error:&writeErr];
     if (writeErr) {
@@ -590,10 +603,19 @@ static NSDictionary<NSString *, NSString *> *SPSanitizeEnvironment(NSDictionary 
     chmod(tmpScript.fileSystemRepresentation, 0755);
     int pid = [self launch:sh args:@[tmpScript]];
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)),
-                   dispatch_get_global_queue(QOS_CLASS_BACKGROUND, 0), ^{
+    // **不要用固定延时删除**：系统负载高时子进程可能 5 秒后才真正读到脚本，
+    // 文件没了就会报 "No such file or directory"，看起来像构建脚本本身有错。
+    // 改为：等这次会话结束（onFinish）再删，脚本一定已经读完。
+    void (^previousFinish)(SPCommandResult *) = self.onFinish;
+    void (^previousInternal)(SPCommandResult *) = self.internalCompletion;
+    self.onFinish = ^(SPCommandResult *result) {
+        if (previousFinish) previousFinish(result);
         [[NSFileManager defaultManager] removeItemAtPath:tmpScript error:NULL];
-    });
+    };
+    self.internalCompletion = ^(SPCommandResult *result) {
+        if (previousInternal) previousInternal(result);
+        [[NSFileManager defaultManager] removeItemAtPath:tmpScript error:NULL];
+    };
 
     return pid;
 }
