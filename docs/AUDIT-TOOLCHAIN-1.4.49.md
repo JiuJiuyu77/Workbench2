@@ -106,3 +106,15 @@ return cached.length ? cached : @"/bin/sh";
 - 工具链页按状态驱动：版本不一致时主按钮就是「展开内置工具链」，顶部状态卡直接写
   「包内工具链 X，当前装的是 Y」。
 - 安装验收的 SDK 探测补 `theos-full/sdks`（原来只查 `sdks/`，可能把刚解开的工具链判为不完整并删除）。
+
+## 八、第三次修复（1.4.51）：工具链必须留在 app bundle 内
+
+1.4.50 诊断（真机）：`installed == bundled == 2026-11-30T10:16:56Z`，解包与补签都成功，
+但 `shellError=bash rc=-1（posix_spawn 失败 rc=85 EBADEXEC）`。
+
+结论：**不是签名没补，而是 iOS 不允许从数据容器执行这类二进制**。证据是 1.4.34 及更早
+（工具链平铺在 `Workbench.app/Toolchain/`）能正常编译，日志里没有任何 spawn 失败；
+1.4.35 改成 tar.gz + 解包到 Documents 之后才开始出现 `errno 85`。
+
+修复：放弃 tar.gz，工具链直接放进 app bundle（TrollStore 安装时统一 `ldid -s`），
+`installRoot` 优先返回 bundle 目录。代价是 IPA ~1.05GB、安装多花几分钟。

@@ -181,7 +181,7 @@ info = {
     'CFBundleExecutable': 'Workbench', 'CFBundleIdentifier': args.bundle_id,
     'CFBundleName': 'Workbench', 'CFBundleDisplayName': 'Workbench',
     'CFBundleDevelopmentRegion': 'zh-Hans', 'CFBundleLocalizations': ['zh-Hans', 'en'],
-    'NSCameraUsageDescription': '拍摄照片用于项目文件、截图记录与问题反馈。', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.4.50', 'CFBundleVersion': '355', 'WorkbenchEdition': 'opensource',
+    'NSCameraUsageDescription': '拍摄照片用于项目文件、截图记录与问题反馈。', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.4.51', 'CFBundleVersion': '356', 'WorkbenchEdition': 'opensource',
     'CFBundleDocumentTypes': [{'CFBundleTypeName':'Workbench Files','CFBundleTypeRole':'Editor','LSHandlerRank':'Alternate','LSItemContentTypes':['public.data','public.archive','public.source-code']}],
     'CFBundleURLTypes': [{'CFBundleURLName':'Workbench Incoming','CFBundleURLSchemes':['workbench', 'workbench']}],
     'BGTaskSchedulerPermittedIdentifiers': ['com.HuQing.Workbench.ai.processing'],
@@ -513,14 +513,18 @@ if not args.simulator:
     # `ldid -s` 与 CoreTrust bypass 只需处理 App 本体与 Share Extension，
     # 安装时间从「几分钟 + 可能 175/185 失败」降到「十几秒」。
     # 首次启动由 SPToolchainInstaller 展开到 Documents，再用包内 ldid 补签。
+    # **工具链留在 bundle 里，不再打包成 Toolchain.tar.gz。**
+    #
+    # 设备实测：解包到 Documents 的二进制即使补了 ad-hoc 签名，posix_spawn 仍然返回
+    # 85 (EBADEXEC) —— iOS 不允许从数据容器执行这种二进制。只有随 app bundle 一起
+    # 被 TrollStore 安装时签名的二进制能跑（1.4.34 及更早的平铺布局验证过）。
+    # 代价是 IPA 从 ~585MB 回到 ~1.05GB、安装时 TrollStore 要多签 656 个文件，
+    # 但那是唯一能真正编译的方式。
     _tc_dir = app / 'Toolchain'
     if _tc_dir.is_dir():
-        _tc_arc = app / 'Toolchain.tar.gz'
-        subprocess.run(['tar', '-czf', str(_tc_arc), '-C', str(_tc_dir), '.'], check=True)
-        shutil.rmtree(_tc_dir)
-        # 版本指纹放包根目录：installer 用它判断「工具链换了，需要重新展开」
         (app / 'Toolchain.version').write_text(time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()))
-        print('Toolchain packed: %s (%.1f MB)' % (_tc_arc.name, _tc_arc.stat().st_size / 1048576.0))
+        _tc_mb = sum(f.stat().st_size for f in _tc_dir.rglob('*') if f.is_file() and not f.is_symlink()) / 1048576.0
+        print('Toolchain kept in bundle: %.1f MB' % _tc_mb)
     # 关键：`codesign --remove-signature` 对「由 ldid 签过的」二进制会静默失败，
     # 这些文件随后会让 TrollStore 的 `ldid -s` 命中 sputn 断言（返回 175）。
     # 所以直接按 Mach-O 结构截断 LC_CODE_SIGNATURE（thin + fat 都支持）。

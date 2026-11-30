@@ -72,6 +72,11 @@ typedef void (^SPSelfHealCompletion)(BOOL ok, NSArray<NSString *> *repairs, NSEr
 /// 启动时确认工具链可执行（必要时自动补签一次）。后台队列，回调在主线程。
 - (void)ensureExecutableWithCompletion:(nullable void (^)(BOOL ok, NSString *detail))completion;
 
+/// Documents 里旧的「解包副本」占多少字节（包内是目录时这份没用，可清理）。
+- (unsigned long long)legacyExtractionBytes;
+/// 删除旧解包副本（保留带 .installed 的组件目录）。
+- (BOOL)removeLegacyExtraction;
+
 /// 诊断快照（工具链页展示用；只读文件系统，不阻塞）。
 /// 键：root / installed / version / bundledVersion / freeGB / ldid / shellOK / tools[] / sdks[]
 - (NSDictionary *)diagnostics;

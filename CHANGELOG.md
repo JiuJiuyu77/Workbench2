@@ -1,3 +1,37 @@
+## 1.4.51 · Build356
+
+**构建起不来（第三次修复）：数据容器里的二进制根本不允许执行**
+
+1.4.50 的真机诊断证明解包已经成功（`installed == bundled == 10:16:56Z`），
+`theos-full/bin/logos.pl` 的执行位也补上了，但：
+
+```
+shellOK=0  shellError=bash rc=-1（posix_spawn 失败 rc=85 (Bad executable)）
+```
+
+也就是说 —— **补签之后仍然不能执行**。这不是签名没补上，而是 iOS 对「从数据容器
+（Documents）执行 Mach-O」本身的限制：只有随 app bundle 一起在安装时被 TrollStore
+签名的那批二进制能跑。1.4.34 及更早的布局（工具链平铺在 `Workbench.app/Toolchain/`）
+能编译，正是因为它走的是 bundle 签名；1.4.35 改成 `Toolchain.tar.gz` 解包到 Documents
+之后，这条路就断了。
+
+**改回「工具链放在 app bundle 里」**：
+- `scripts/build.py`：不再打 `Toolchain.tar.gz`，`Workbench.app/Toolchain/` 直接进包，
+  只在包根写 `Toolchain.version` 指纹。
+- `SPToolchainInstaller.installRoot`：包内有目录版工具链时**优先使用它**，
+  Documents 只作为可写目录（下载的组件仍放那里）。
+- 代价：IPA 从 ~585MB 回到 ~1.05GB，TrollStore 安装时要把 656 个 Mach-O 逐个 `ldid -s`
+  （几分钟）。这是唯一验证过能真正编译的方式。
+- 保留上一轮的补签能力：下载的组件仍需要用包内 ldid 补签（它们同样在 Documents 里，
+  能不能跑取决于设备策略，页面会显示实际执行结果）。
+
+工具链页同步显示来源（`App 内置（随安装签名）` / `Documents 解包`），
+并且包内是目录时不再显示「展开/过期」状态——没有展开这件事。
+另外，`Documents` 里那份旧解包副本（约 1.2GB）现在完全用不到了，页面「关键文件」
+末尾会多一行「清理旧解包副本」，点一下释放空间（带 `.installed` 的组件目录会保留）。
+
+版本 1.4.51（356）。
+
 ## 1.4.50 · Build355
 
 **为什么装了 1.4.49 还是不行：自动展开是死代码**

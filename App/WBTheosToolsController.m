@@ -34,6 +34,8 @@
 - (void)runSelfHeal;
 - (void)setBusy:(BOOL)busy progress:(CGFloat)progress status:(NSString *)status;
 - (BOOL)toolchainIsStale;
+- (void)confirmLegacyCleanup;
+- (unsigned long long)legacyBytes;
 @end
 
 
@@ -284,7 +286,8 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
     } else if (!installed) {
         [detail appendFormat:@"包内工具链 %@，还没有展开。", want];
     } else {
-        [detail appendFormat:@"版本 %@", have];
+        [detail appendFormat:@"版本 %@ · 来源 %@",
+            have, [d[@"rootKind"] isEqualToString:@"bundle"] ? @"App 内置（随安装签名）" : @"Documents 解包"];
         if (!shellOK) {
             NSString *why = d[@"shellError"];
             [detail appendFormat:@"\n%@", why.length ? why : @"shell 不能执行：构建会以「退出码 -1」失败"];
@@ -308,6 +311,11 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
 - (BOOL)toolchainIsStale {
     SPToolchainInstaller *inst = [SPToolchainInstaller shared];
     if (!inst.isInstalled) return NO;
+    // 包内已经是「目录」时不存在展开这件事：它随 App 一起安装、一起签名。
+    BOOL isDir = NO;
+    NSString *bundled = inst.bundledRoot;
+    if (bundled.length &&
+        [[NSFileManager defaultManager] fileExistsAtPath:bundled isDirectory:&isDir] && isDir) return NO;
     NSString *want = inst.bundledVersion;
     NSString *have = inst.installedVersion;
     return want.length && ![want isEqualToString:have];
@@ -367,8 +375,12 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
 
+- (unsigned long long)legacyBytes {
+    return [self.diagnostics[@"legacyBytes"] unsignedLongLongValue];
+}
+
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) return [self.diagnostics[@"tools"] count];
+    if (section == 0) return [self.diagnostics[@"tools"] count] + ([self legacyBytes] ? 1 : 0);
     if (section == 1) return self.items.count;
     return WBInstalledVersions().count;
 }
@@ -416,6 +428,17 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
 
 - (UITableViewCell *)toolCell:(UITableViewCell *)cell row:(NSInteger)row {
     NSArray *tools = self.diagnostics[@"tools"];
+    if ([self legacyBytes] && row == (NSInteger)tools.count) {
+        // 包内已经是目录，Documents 里那份旧解包副本完全没用了，白占一两个 G。
+        cell.textLabel.text = @"清理旧解包副本";
+        cell.textLabel.textColor = UIColor.systemRedColor;
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"Documents 里还有 %.1f GB 旧工具链，已经不会被使用",
+                                     [self legacyBytes] / 1073741824.0];
+        cell.imageView.image = [UIImage systemImageNamed:@"trash"];
+        cell.imageView.tintColor = UIColor.systemRedColor;
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        return cell;
+    }
     if (row < 0 || row >= (NSInteger)tools.count) return cell;
     NSDictionary *t = tools[(NSUInteger)row];
     NSString *path = t[@"path"] ?: @"";
@@ -480,6 +503,10 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
     if (self.busy) return;
     if (indexPath.section == 0) {
         NSArray *tools = self.diagnostics[@"tools"];
+        if ([self legacyBytes] && indexPath.row == (NSInteger)tools.count) {
+            [self confirmLegacyCleanup];
+            return;
+        }
         if (indexPath.row < (NSInteger)tools.count) {
             UIPasteboard.generalPasteboard.string = [[SPToolchainInstaller shared].installRoot
                                                      stringByAppendingPathComponent:tools[(NSUInteger)indexPath.row][@"path"] ?: @""];
@@ -501,6 +528,16 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
         return;
     }
     if (![self.diagnostics[@"shellOK"] boolValue]) {
+        if ([self.diagnostics[@"rootKind"] isEqualToString:@"bundle"]) {
+            // 包内二进制运行期不可写：补签只能针对 Documents 里的副本，
+            // 这里给出可执行的下一步，而不是再跑一次注定的失败。
+            UIAlertController *a = [UIAlertController alertControllerWithTitle:@"包内二进制不能执行"
+                message:@"工具链在 App 内部，运行期无法重新签名。请用 TrollStore 重新安装本 App（安装时会重新给整个 bundle 签名）；如果重装后仍然这样，请点右上角「复制诊断」发回日志。"
+                preferredStyle:UIAlertControllerStyleAlert];
+            [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+            [self presentViewController:a animated:YES completion:nil];
+            return;
+        }
         [self resignOnly];
         return;
     }
@@ -536,6 +573,29 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
             [self presentViewController:a animated:YES completion:nil];
         });
     });
+}
+
+- (void)confirmLegacyCleanup {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"清理旧解包副本"
+        message:[NSString stringWithFormat:@"会删除 Documents/Workbench/Toolchain 下约 %.1f GB 的旧工具链文件。\n下载过的组件（带 .installed 的目录）会保留。",
+                 [self legacyBytes] / 1073741824.0]
+        preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"清理" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *act) {
+        SPToolchainInstaller *inst = [SPToolchainInstaller shared];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            BOOL ok = [inst removeLegacyExtraction];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self reload];
+                UIAlertController *r = [UIAlertController alertControllerWithTitle:ok ? @"已清理" : @"没有可清理的内容"
+                    message:ok ? @"旧解包副本已删除。" : @"当前没有旧的解包副本。"
+                    preferredStyle:UIAlertControllerStyleAlert];
+                [r addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+                [self presentViewController:r animated:YES completion:nil];
+            });
+        });
+    }]];
+    [self presentViewController:a animated:YES completion:nil];
 }
 
 - (void)confirmInstall {

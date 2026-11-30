@@ -54,16 +54,20 @@ static NSString *const kInstalledVersionKey = @"Workbench.toolchainVersion";
     NSString *docs = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/Workbench/Toolchain"];
     NSFileManager *fm = NSFileManager.defaultManager;
 
-    BOOL docsReady = [fm fileExistsAtPath:[docs stringByAppendingPathComponent:@".installed"]];
-    if (docsReady) return docs;
-
+    // **包内目录优先。**
+    //
+    // 设备实测：解包到 Documents 的二进制即使补了 ad-hoc 签名，posix_spawn 仍返回
+    // 85 (EBADEXEC)；只有随 app bundle 在安装时被 TrollStore 签名的那份能执行。
+    // 所以只要包里带着目录版工具链，就永远用它；Documents 只作为「导入运行时」的
+    // 可写目录（下载组件仍写在那里）。
     NSString *bundled = self.bundledRoot;
     BOOL bundledIsDirectory = NO;
-    // 包内只有压缩包时不能直接当安装目录用（installRoot 必须是目录，
-    // 否则 binDir/theosPath 都会拼在 .tar.gz 后面）。
     if (bundled.length && [fm fileExistsAtPath:bundled isDirectory:&bundledIsDirectory] && bundledIsDirectory) {
         return bundled;
     }
+
+    BOOL docsReady = [fm fileExistsAtPath:[docs stringByAppendingPathComponent:@".installed"]];
+    if (docsReady) return docs;
 
     return docs;
 }
@@ -871,7 +875,13 @@ static BOOL SPMachOMagic(NSString *path) {
         NSString *detail = @"";
         BOOL installed = self.isInstalled;
         BOOL ok = installed && [self shellRunsAtRoot:self.installRoot];
-        if (installed && !ok) {
+        // 包内工具链在 App bundle 里，运行期不可写（签名也只认安装时那一份），
+        // 这里不要尝试补签，避免刷一堆 EACCES 日志。
+        BOOL inBundle = [self.installRoot hasPrefix:[NSBundle mainBundle].bundlePath];
+        if (installed && !ok && inBundle) {
+            SPLog(@"[!] 包内工具链 shell 不能执行（bundle 运行期只读，无法补签）：设备可能拒绝执行");
+            detail = @"包内二进制不能执行：请重新安装 App（TrollStore 会给整个 bundle 签名）";
+        } else if (installed && !ok) {
             SPLog(@"[!] 工具链 shell 不能执行，尝试用包内 ldid 补签…");
             NSInteger n = [self resignToolchainAtRoot:self.installRoot progress:nil];
             ok = [self shellRunsAtRoot:self.installRoot];
@@ -887,6 +897,60 @@ static BOOL SPMachOMagic(NSString *path) {
     });
 }
 
+- (unsigned long long)sizeOfDirectory:(NSString *)dir depth:(NSInteger)depth {
+    if (depth > 8) return 0;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    unsigned long long total = 0;
+    for (NSString *name in [fm contentsOfDirectoryAtPath:dir error:NULL] ?: @[]) {
+        NSString *p = [dir stringByAppendingPathComponent:name];
+        NSDictionary *attr = [fm attributesOfItemAtPath:p error:NULL];
+        if (!attr) continue;   // 符号链接/坏链
+        if ([attr[NSFileType] isEqual:NSFileTypeDirectory]) {
+            total += [self sizeOfDirectory:p depth:depth + 1];
+        } else {
+            total += [attr[NSFileSize] unsignedLongLongValue];
+        }
+    }
+    return total;
+}
+
+/// Documents 里「旧的解包副本」占多少字节。包内已经是目录时这份副本完全没用了。
+/// （带 .installed 的子目录是下载的组件，不算在内。）
+- (unsigned long long)legacyExtractionBytes {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if ([self.installRoot isEqualToString:self.writableRoot]) return 0;
+    NSString *docs = self.writableRoot;
+    if (![fm fileExistsAtPath:[docs stringByAppendingPathComponent:@".installed"]]) return 0;
+    unsigned long long total = 0;
+    for (NSString *name in [fm contentsOfDirectoryAtPath:docs error:NULL] ?: @[]) {
+        if ([name hasPrefix:@"."]) continue;
+        NSString *p = [docs stringByAppendingPathComponent:name];
+        if ([fm fileExistsAtPath:[p stringByAppendingPathComponent:@".installed"]]) continue;
+        total += [self sizeOfDirectory:p depth:0];
+    }
+    return total;
+}
+
+/// 删除旧的解包副本（只删非组件的顶层目录；组件与用户导入的运行时保留）。
+- (BOOL)removeLegacyExtraction {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if ([self.installRoot isEqualToString:self.writableRoot]) return NO;
+    BOOL isDir = NO;
+    NSString *bundled = self.bundledRoot;
+    if (!bundled.length || ![fm fileExistsAtPath:bundled isDirectory:&isDir] || !isDir) return NO;
+    NSString *docs = self.writableRoot;
+    NSInteger removed = 0;
+    for (NSString *name in [fm contentsOfDirectoryAtPath:docs error:NULL] ?: @[]) {
+        if ([name hasPrefix:@"."]) continue;
+        NSString *p = [docs stringByAppendingPathComponent:name];
+        if ([fm fileExistsAtPath:[p stringByAppendingPathComponent:@".installed"]]) continue;
+        if ([fm removeItemAtPath:p error:NULL]) removed++;
+    }
+    [fm removeItemAtPath:[docs stringByAppendingPathComponent:@".installed"] error:NULL];
+    SPLog(@"已清理旧解包副本：%ld 项（%@）", (long)removed, docs);
+    return removed > 0;
+}
+
 #pragma mark - 诊断
 
 /// 工具链页用的诊断快照（主线程安全，只读文件系统）。
@@ -895,6 +959,8 @@ static BOOL SPMachOMagic(NSString *path) {
     NSString *root = self.installRoot ?: @"";
     NSMutableDictionary *d = [NSMutableDictionary dictionary];
     d[@"root"] = root;
+    // 工具链来源：bundle（随 App 安装签名，能执行）/ documents（解包出来的，ad-hoc 常被拒）
+    d[@"rootKind"] = [root hasPrefix:[NSBundle mainBundle].bundlePath] ? @"bundle" : @"documents";
     d[@"writableRoot"] = self.writableRoot ?: @"";
     d[@"installed"] = @(self.isInstalled);
     d[@"version"] = self.installedVersion ?: @"";
@@ -918,6 +984,7 @@ static BOOL SPMachOMagic(NSString *path) {
     }
     d[@"tools"] = rows;
     d[@"shellOK"] = @([self shellRunsAtRoot:root]);
+    d[@"legacyBytes"] = @([self legacyExtractionBytes]);
     d[@"shellError"] = self.lastShellError ?: @"";
 
     // SDK：同时报告目录和真正的版本号（Studio 的「编译 SDK」就用这份）。
