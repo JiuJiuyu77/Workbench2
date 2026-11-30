@@ -8,6 +8,7 @@
 #import "SPCompat.h"
 #import "SPToolchainInstaller.h"
 #import "GlassSupport.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 @interface WBReverseViewController : UITableViewController
 @end
@@ -30,8 +31,10 @@
 }
 
 - (void)pickFile {
+    // 旧 initWithDocumentTypes:inMode: 自 iOS 14 起弃用；asCopy:YES 与原来的
+    // Import 模式语义一致（选中后拷贝一份到沙盒，不动原文件），行为不变。
     UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc]
-        initWithDocumentTypes:@[@"public.item"] inMode:UIDocumentPickerModeImport];
+        initForOpeningContentTypes:@[UTTypeItem] asCopy:YES];
     p.delegate = self;
     p.allowsMultipleSelection = NO;
     [self presentViewController:p animated:YES completion:nil];

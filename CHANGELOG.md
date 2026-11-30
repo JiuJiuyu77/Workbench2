@@ -1,3 +1,23 @@
+## 1.4.48 · Build353
+
+**清理弃用告警 + 局域网工作台加固**
+
+1. **文件选择器迁移到 UTType**（`WBReverseController`）：`initWithDocumentTypes:inMode:`
+   自 iOS 14 起弃用；App 里其它 4 处早已改成 `initForOpeningContentTypes:asCopy:`，只有逆向
+   工作台漏了。`asCopy:YES` 与原来的 Import 语义一致（拷贝进沙盒，不动原文件）。
+2. **终端快捷键按钮改用 UIButtonConfiguration**（`TFAIISHTerminal`）：`contentEdgeInsets`
+   自 iOS 15 起弃用（有配置时会被忽略）。改为 `plainButtonConfiguration` + `title` +
+   `titleTextAttributesTransformer`，保持等宽 13pt、左右 9pt、44pt 高；键盘按钮会动态改
+   标题，改为同步更新 `configuration.title`（否则标题不会变）。
+3. **远端工作台路径加固**（`SPRemoteServer`）：
+   - `resolve:` 原来只做字符串前缀比较、也不解析软链：工程里放一个指向外部的软链就能
+     读写 root 之外；`/…/projects-evil` 也会被当成 `/…/projects` 里面。现在先拒绝最后
+     一段是软链的路径，再按**解析软链后的真实路径**判断「等于 root 或在 root/ 内」。
+   - POST 请求体加 8MB 上限，且在读取之前判断：一个 `Content-Length: 999999999`
+     就能把 App 内存吃干。
+
+版本 1.4.48（353）。
+
 ## 1.4.47 · Build352
 
 **修好「补签」一步永远不执行**

@@ -43,3 +43,12 @@
    App 更新导致容器 UUID 变化后需要自检再跑一次才能修复（自检本身每次启动会跑，可接受）。
 3. `SPSettings.load` 没有读取 `autoSnapshotBeforeBuild`（始终取默认 YES），
    与 save 写入的字段不对称；等有界面入口时再补。
+
+## 五、1.4.48 追加（弃用 API 清理 + 远端加固）
+
+| # | 位置 | 问题 | 修法 |
+|---|---|---|---|
+| 7 | `WBReverseController.m` | `initWithDocumentTypes:inMode:` 自 iOS 14 弃用 | 改 `initForOpeningContentTypes:asCopy:YES`（与其它 4 处一致） |
+| 8 | `TFAIISHTerminal.m` | `contentEdgeInsets` 自 iOS 15 弃用 | 改 `UIButtonConfiguration`；动态标题同步 `configuration.title` |
+| 9 | `SPRemoteServer.m -resolve:` | 仅字符串前缀比较、不解析软链 → 软链可越出 root；`projects-evil` 前缀误判 | 拒绝末段软链 + 按解析后的真实路径判断「等于 root / 在 root/ 内」 |
+| 10 | `SPRemoteServer.m` 请求体 | `Content-Length` 无上限，读取前不校验 | 8MB 上限，超限直接 413，且判断在读取之前 |

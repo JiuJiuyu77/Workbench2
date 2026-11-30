@@ -210,12 +210,20 @@
         NSString *query = q.location == NSNotFound ? @"" : [target substringFromIndex:q.location + 1];
 
         // 请求体（POST 写文件用）
+        // 8MB 上限：这里只承载「写一段源码 / 触发构建」的 JSON，不是文件上传通道。
+        // 不限的话一个 Content-Length: 999999999 就能把 App 的内存吃干。
         NSUInteger contentLength = 0;
         for (NSString *h in lines) {
             if ([h.lowercaseString hasPrefix:@"content-length:"]) {
                 contentLength = (NSUInteger)[[h substringFromIndex:15] integerValue];
             }
         }
+        if (contentLength > 8 * 1024 * 1024) {
+            [self respond:fd status:413 body:@"{\"ok\":false,\"error\":\"请求体过大\"}"];
+            close(fd);
+            return;
+        }
+
         NSMutableData *body = [[buf subdataWithRange:NSMakeRange(headerEnd, buf.length - headerEnd)] mutableCopy];
         while (body.length < contentLength && contentLength > 0) {
             ssize_t n = read(fd, chunk, sizeof(chunk));
@@ -359,7 +367,26 @@
     NSString *full = [root stringByAppendingPathComponent:[parts componentsJoinedByString:@"/"]];
     NSString *stdRoot = [root stringByStandardizingPath];
     NSString *stdFull = [full stringByStandardizingPath];
-    if (![stdFull hasPrefix:stdRoot]) return nil;
+    // 两道检查，缺一不可：
+    //   ① 比较的是**解析符号链接后的真实路径** —— 工程里放一个指向外部的软链，
+    //      stringByStandardizingPath 不会解开它，光看字符串前缀会放行到 root 之外；
+    //   ② 必须等于 root 或落在 root/ 之内 —— 只写 hasPrefix(root) 的话
+    //      "/…/projects-evil" 也会被当成 "/…/projects" 里面。
+    NSFileManager *fm = NSFileManager.defaultManager;
+    // 最后一段本身是软链：读会跟到目标、写会改到目标，直接拒绝（本接口不需要它）。
+    if ([fm destinationOfSymbolicLinkAtPath:stdFull error:NULL]) return nil;
+    NSString *realRoot = [stdRoot stringByResolvingSymlinksInPath];
+    NSString *realFull = nil;
+    if ([fm fileExistsAtPath:stdFull]) {
+        // 已存在：解析整条路径的软链（父目录里的软链也在此解开）
+        realFull = [stdFull stringByResolvingSymlinksInPath];
+    } else {
+        // 新文件：解析父目录，再拼回文件名
+        NSString *realDir = [[stdFull stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath];
+        realFull = [realDir stringByAppendingPathComponent:stdFull.lastPathComponent];
+    }
+    if (![realFull isEqualToString:realRoot] &&
+        ![realFull hasPrefix:[realRoot stringByAppendingString:@"/"]]) return nil;
     return stdFull;
 }
 
