@@ -264,9 +264,14 @@ jobs:
       - name: 核验 ipa 内容
         run: |
           set -euo pipefail
-          ls -lh build/device/Workbench.app/Toolchain.tar.gz
-          test -f build/device/Workbench.app/Toolchain.tar.gz
-          unzip -l build/*.ipa | grep -c "Toolchain.tar.gz" || true
+          # 1.4.51 起工具链回到 app bundle：数据容器里的 Mach-O 在设备上会
+          # posix_spawn 失败（rc=85 Bad executable），只有随安装签名的 bundle 能执行。
+          # 因此不再有 Toolchain.tar.gz，改为校验目录、指纹与必需文件。
+          test -d build/device/Workbench.app/Toolchain
+          test -f build/device/Workbench.app/Toolchain.version
+          test -x build/device/Workbench.app/Toolchain/helpers/bash
+          python3 scripts/verify_toolchain.py build/device/Workbench.app
+          unzip -l build/*.ipa | grep -q "Payload/Workbench.app/Toolchain/ollvm/bin/clang"
           unzip -l build/*.ipa | tail -1
 
       - name: 上传产物
@@ -285,7 +290,8 @@ jobs:
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 1.0GB 资产：下载 artifact + 上传 release 各要几分钟，15 分钟会中途被砍
+    timeout-minutes: 60
     permissions:
       contents: write
     steps:

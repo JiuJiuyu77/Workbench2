@@ -19,6 +19,7 @@
 @property (nonatomic, strong) UILabel *headerDetail;
 @property (nonatomic, strong) UIProgressView *headerProgress;
 @property (nonatomic, strong) UIButton *headerPrimary;
+@property (nonatomic, strong) UIButton *headerHeal;
 - (void)reload;
 - (void)refreshAll;
 - (void)refreshVersions;
@@ -26,6 +27,8 @@
 - (void)layoutHeader;
 - (void)updateHeader;
 - (void)primaryAction;
+- (void)secondaryAction;
+- (BOOL)bundleRootNow;
 - (void)resignOnly;
 - (void)runInstall;
 - (void)reinstallToolchain;
@@ -199,7 +202,8 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
     UIButtonConfiguration *healCfg = TMCButtonConfiguration(NO);
     healCfg.title = @"自检并修复";
     heal.configuration = healCfg;
-    [heal addTarget:self action:@selector(runSelfHeal) forControlEvents:UIControlEventTouchUpInside];
+    [heal addTarget:self action:@selector(secondaryAction) forControlEvents:UIControlEventTouchUpInside];
+    self.headerHeal = heal;
 
     UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[self.headerPrimary, heal]];
     buttons.axis = UILayoutConstraintAxisHorizontal;
@@ -296,15 +300,25 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
     if (freeGB >= 0) [detail appendFormat:@"\n可用空间 %.1f GB", freeGB];
     self.headerDetail.text = detail;
 
+    // 包内工具链（bundle）没有「展开/重新展开」：它随 App 安装、随安装签名，
+    // 旧文案「重新展开」点了只会走一遍空的安装流程，属于骗人的按钮。
+    BOOL bundleRoot = [self bundleRootNow];
+
     NSString *primary;
     if (self.busy) primary = @"处理中…";
-    else if (!installed || stale) primary = @"展开内置工具链";
-    else if (!shellOK) primary = @"立即修复（补签）";
-    else primary = @"重新展开";
+    else if (!installed || stale) primary = bundleRoot ? @"立即自检" : @"展开内置工具链";
+    else if (!shellOK) primary = bundleRoot ? @"查看修复建议" : @"立即修复（补签）";
+    else primary = bundleRoot ? @"自检并修复" : @"重新展开";
     UIButtonConfiguration *cfg = TMCButtonConfiguration(YES);
     cfg.title = primary;
     self.headerPrimary.configuration = cfg;
     self.headerPrimary.enabled = !self.busy;
+
+    // 次按钮：内置布局下「自检并修复」已在主按钮，次按钮改成复制诊断。
+    UIButtonConfiguration *healCfg = TMCButtonConfiguration(NO);
+    healCfg.title = bundleRoot ? @"复制诊断" : @"自检并修复";
+    self.headerHeal.configuration = healCfg;
+    self.headerHeal.enabled = !self.busy;
     [self layoutHeader];
 }
 
@@ -520,15 +534,30 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
     else [self download:info];
 }
 
+/// 工具链是否直接用 App 包内那份（运行期只读，不能展开/补签）。
+- (BOOL)bundleRootNow {
+    NSString *root = [SPToolchainInstaller shared].installRoot ?: @"";
+    NSString *bundle = [NSBundle mainBundle].bundlePath;
+    return root.length && bundle.length && [root hasPrefix:bundle];
+}
+
+- (void)secondaryAction {
+    if ([self bundleRootNow]) { [self copyDiagnostics]; return; }
+    [self runSelfHeal];
+}
+
 /// 状态卡主按钮：没装/过期 → 展开；没签名 → 补签；都正常 → 重新展开。
+/// 包内布局没有展开这回事，改走自检/建议。
 - (void)primaryAction {
     SPToolchainInstaller *inst = [SPToolchainInstaller shared];
     if (!inst.isInstalled || [self toolchainIsStale]) {
+        // 包内目录版工具链不需要「展开」：install 是空操作，直接自检更有意义。
+        if ([self bundleRootNow] && inst.isInstalled) { [self runSelfHeal]; return; }
         [self confirmInstall];
         return;
     }
     if (![self.diagnostics[@"shellOK"] boolValue]) {
-        if ([self.diagnostics[@"rootKind"] isEqualToString:@"bundle"]) {
+        if ([self bundleRootNow]) {
             // 包内二进制运行期不可写：补签只能针对 Documents 里的副本，
             // 这里给出可执行的下一步，而不是再跑一次注定的失败。
             UIAlertController *a = [UIAlertController alertControllerWithTitle:@"包内二进制不能执行"
@@ -541,6 +570,7 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
         [self resignOnly];
         return;
     }
+    if ([self bundleRootNow]) { [self runSelfHeal]; return; }
     [self reinstallToolchain];
 }
 

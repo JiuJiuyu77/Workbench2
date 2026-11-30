@@ -10,7 +10,6 @@ import sys
 import tarfile
 import zipfile
 import hashlib
-import concurrent.futures
 import time
 import gzip
 import json
@@ -181,7 +180,7 @@ info = {
     'CFBundleExecutable': 'Workbench', 'CFBundleIdentifier': args.bundle_id,
     'CFBundleName': 'Workbench', 'CFBundleDisplayName': 'Workbench',
     'CFBundleDevelopmentRegion': 'zh-Hans', 'CFBundleLocalizations': ['zh-Hans', 'en'],
-    'NSCameraUsageDescription': '拍摄照片用于项目文件、截图记录与问题反馈。', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.4.51', 'CFBundleVersion': '356', 'WorkbenchEdition': 'opensource',
+    'NSCameraUsageDescription': '拍摄照片用于项目文件、截图记录与问题反馈。', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.4.52', 'CFBundleVersion': '357', 'WorkbenchEdition': 'opensource',
     'CFBundleDocumentTypes': [{'CFBundleTypeName':'Workbench Files','CFBundleTypeRole':'Editor','LSHandlerRank':'Alternate','LSItemContentTypes':['public.data','public.archive','public.source-code']}],
     'CFBundleURLTypes': [{'CFBundleURLName':'Workbench Incoming','CFBundleURLSchemes':['workbench', 'workbench']}],
     'BGTaskSchedulerPermittedIdentifiers': ['com.HuQing.Workbench.ai.processing'],
@@ -498,22 +497,16 @@ if not args.simulator:
     _purge_unsupported_macho(app / 'Toolchain')
     _defat_archives(app / 'Toolchain')
 
-    # 工具链进压缩包后 TrollStore 不会再碰它，所以这里必须**先给它签好 ad-hoc 签名**：
-    # 未签名的二进制在设备上连 exec 都不行（ldid 自己都跑不起来，补签就成了鸡生蛋）。
-    _tc_machos = [p for p in (app / 'Toolchain').rglob('*')
-                  if p.is_file() and not p.is_symlink() and _macho(p)]
-    def _sign_tc(path):
-        subprocess.run(['codesign', '--force', '--sign', '-', str(path)],
-                       check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-        list(pool.map(_sign_tc, _tc_machos))
-    print('Toolchain ad-hoc signed: %d' % len(_tc_machos))
-
-    # **把工具链打成压缩包**：包内不再有 ~660 个 Mach-O，TrollStore 的
-    # `ldid -s` 与 CoreTrust bypass 只需处理 App 本体与 Share Extension，
-    # 安装时间从「几分钟 + 可能 175/185 失败」降到「十几秒」。
-    # 首次启动由 SPToolchainInstaller 展开到 Documents，再用包内 ldid 补签。
-    # **工具链留在 bundle 里，不再打包成 Toolchain.tar.gz。**
+    # 工具链留在 bundle 里，**不再预先 ad-hoc 签名**：紧接着的
+    # strip_macho_signatures 会把整个 app 目录里的 LC_CODE_SIGNATURE 截掉
+    # （否则 TrollStore 安装时 ldid 扩容签名区会命中 sputt 断言，返回 175），
+    # 先签再剥纯属白跑 656 个文件、多花一两分钟。签名统一交给
+    # TrollStore 在安装时对 bundle 执行。
+    #
+    # 为什么不再打包成 Toolchain.tar.gz（1.4.35–1.4.50 的做法）：
+    # 设备实测解包到 Documents 的二进制即使补了 ad-hoc 签名，
+    # posix_spawn 仍返回 85 (Bad executable)；只有随 bundle 在安装时
+    # 被签名的那批能执行。
     #
     # 设备实测：解包到 Documents 的二进制即使补了 ad-hoc 签名，posix_spawn 仍然返回
     # 85 (EBADEXEC) —— iOS 不允许从数据容器执行这种二进制。只有随 app bundle 一起

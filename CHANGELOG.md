@@ -1,3 +1,38 @@
+## 1.4.52 · Build357
+
+**工具链回到 bundle 之后，把「Documents 可写」的旧假设全部清理干净**
+
+1.4.51 的 CI 编译是通过的（IPA 998.5 MB / 39,703 条目），但挂在「核验 ipa 内容」：
+workflow 还在 `test -f Workbench.app/Toolchain.tar.gz`。本轮把发版链路和只读 bundle
+带来的连带问题一起修掉，详见 `docs/AUDIT-1.4.52.md`。
+
+1. **CI（阻断发版）**
+   - 核验步骤改为检查 `Toolchain/` 目录 + `Toolchain.version` + `helpers/bash` 执行位，
+     并跑 `scripts/verify_toolchain.py build/device/Workbench.app`；
+   - Release job 超时 15 → 60 分钟（资产从 ~585 MB 变成 ~1.0 GB）。
+2. **构建**：删掉「先给 656 个 Mach-O codesign，再整体剥签名」的死重活
+   （剥签名是 TrollStore 安装的前提，先签纯属白跑）。
+3. **只读 bundle 适配（自检）**：包内工具链运行期只读，以前 chmod / 补签 / 复制 SDK /
+   移动目录 / 清悬空链接全在往 bundle 里写，静默失败还会谎报「已修复」。
+   现在 `SPIsInAppBundle()` 区分来源：只读只校验并给出「重装 App」的结论，
+   可写（Documents 解包 / 导入）才执行全部修复。
+4. **SDK 注入改到可写覆盖层** `$THEOS/sdks`（软链优先），不再往 `theos-full/sdks` 复制；
+   完整性检查同时覆盖覆盖层与包内两处。
+5. **自检日志** `selfheal.log` 改到 `Documents/Workbench/`（原来写在只读的 Bundle 容器，从未落盘）。
+6. **自检不再空转重装**：关键文件缺失时，包内布局直接报「请重装 App」，不再走一遍
+   注定空操作的重新展开。
+7. **组件页「移除 SDK」**：改为删 `$THEOS/sdks` / `theos-runtime/sdks` / 包内 `sdks`，
+   bundle 布局下点了才有反应。
+8. **清理旧解包副本**：不再误删 `theos-runtime`（可写 THEOS 覆盖层，含下载的 SDK），
+   也不再要求 `.installed` 存在（新装用户同样能清出 1~2 GB）。
+9. **工具链页**：bundle 布局下不再出现空操作的「重新展开」——主按钮改为
+   「自检并修复 / 立即自检 / 查看修复建议」，次按钮改为「复制诊断」；
+   版本号在首次自检前也能显示包内指纹。
+10. **健康检查**：内置 SDK 判定不再写死 16.5 + `usr/include/stdio.h`，
+    按四个候选目录找带 `SDKSettings` 的 SDK，并列出实际可用版本。
+
+版本 1.4.52（357）。
+
 ## 1.4.51 · Build356
 
 **构建起不来（第三次修复）：数据容器里的二进制根本不允许执行**

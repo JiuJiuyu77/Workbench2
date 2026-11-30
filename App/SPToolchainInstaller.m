@@ -49,8 +49,8 @@ static NSString *const kInstalledVersionKey = @"Workbench.toolchainVersion";
     // 既慢（十几秒到几十秒）又占双倍空间（包内 511M + Documents 511M）。
     // 而运行时是只读的，包内路径完全够用。
     //
-    // 只有当用户手动导入过外部运行时（Documents 里那份更新/存在），
-    // 才用 Documents 的 —— 这样「从文件导入」功能仍然有效。
+    // 只有当包里**没有**目录版工具链时（例如只带了 Toolchain.tar.gz，
+    // 或 CI 没合并工具链），才退回 Documents 里那份解包 / 导入的运行时。
     NSString *docs = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/Workbench/Toolchain"];
     NSFileManager *fm = NSFileManager.defaultManager;
 
@@ -699,6 +699,13 @@ static int SPSpawnWait(NSString *exe, NSArray<NSString *> *args, NSTimeInterval 
     return -1;
 }
 
+/// 路径是否位于 App bundle 内。bundle 在运行期只读：
+/// 往里 chmod / 补签 / 复制 SDK 都会静默失败，必须先判断再动手。
+static BOOL SPIsInAppBundle(NSString *path) {
+    NSString *bundle = [NSBundle mainBundle].bundlePath;
+    return bundle.length && path.length && [path hasPrefix:bundle];
+}
+
 /// 读文件头判断是不是 Mach-O（thin 32/64 与 fat/fat64 都算）。
 static BOOL SPMachOMagic(NSString *path) {
     int fd = open(path.fileSystemRepresentation, O_RDONLY);
@@ -918,12 +925,16 @@ static BOOL SPMachOMagic(NSString *path) {
 /// （带 .installed 的子目录是下载的组件，不算在内。）
 - (unsigned long long)legacyExtractionBytes {
     NSFileManager *fm = NSFileManager.defaultManager;
+    // 只有「正在用包内工具链」时，Documents 里那份才是纯浪费。
     if ([self.installRoot isEqualToString:self.writableRoot]) return 0;
     NSString *docs = self.writableRoot;
-    if (![fm fileExistsAtPath:[docs stringByAppendingPathComponent:@".installed"]]) return 0;
+    if (![fm fileExistsAtPath:docs]) return 0;
     unsigned long long total = 0;
     for (NSString *name in [fm contentsOfDirectoryAtPath:docs error:NULL] ?: @[]) {
         if ([name hasPrefix:@"."]) continue;
+        // theos-runtime 是「可写 THEOS 覆盖层」：里面有 makefiles 软链，也可能有
+        // 用户下载的 SDK（theos-runtime/sdks）。它不是旧解包副本，删了构建就废。
+        if ([name isEqualToString:@"theos-runtime"]) continue;
         NSString *p = [docs stringByAppendingPathComponent:name];
         if ([fm fileExistsAtPath:[p stringByAppendingPathComponent:@".installed"]]) continue;
         total += [self sizeOfDirectory:p depth:0];
@@ -942,6 +953,7 @@ static BOOL SPMachOMagic(NSString *path) {
     NSInteger removed = 0;
     for (NSString *name in [fm contentsOfDirectoryAtPath:docs error:NULL] ?: @[]) {
         if ([name hasPrefix:@"."]) continue;
+        if ([name isEqualToString:@"theos-runtime"]) continue;   // 可写 THEOS 覆盖层，不能用
         NSString *p = [docs stringByAppendingPathComponent:name];
         if ([fm fileExistsAtPath:[p stringByAppendingPathComponent:@".installed"]]) continue;
         if ([fm removeItemAtPath:p error:NULL]) removed++;
@@ -963,7 +975,13 @@ static BOOL SPMachOMagic(NSString *path) {
     d[@"rootKind"] = [root hasPrefix:[NSBundle mainBundle].bundlePath] ? @"bundle" : @"documents";
     d[@"writableRoot"] = self.writableRoot ?: @"";
     d[@"installed"] = @(self.isInstalled);
-    d[@"version"] = self.installedVersion ?: @"";
+    // 包内目录版工具链在第一次「安装」之前就已经可用（随 App 安装），
+    // installedVersion 还是空的时候直接显示包内指纹，避免界面出现「版本 —」。
+    NSString *shownVersion = self.installedVersion ?: @"";
+    if (!shownVersion.length && [d[@"rootKind"] isEqualToString:@"bundle"]) {
+        shownVersion = self.bundledVersion ?: @"";
+    }
+    d[@"version"] = shownVersion;
     d[@"bundledVersion"] = self.bundledVersion ?: @"";
     d[@"freeGB"] = @([self freeSpaceGB]);
     d[@"ldid"] = [self resigningLdidInRoot:root] ?: @"";
@@ -1382,6 +1400,13 @@ static BOOL SPMachOMagic(NSString *path) {
 - (NSArray<NSString *> *)healChecksInRoot:(NSString *)root repairs:(NSMutableArray<NSString *> *)repairs {
     NSFileManager *fm = NSFileManager.defaultManager;
 
+    // 工具链在 App bundle 里时是**只读**的：chmod / 补签 / 复制 SDK / 移动目录
+    // 全部会失败。以前这些分支照样执行，既慢又会给出「已修复」的假报告，
+    // 所以这里显式区分「只读内置」与「可写解包」两条路：
+    //   · 只读：只做校验，需要写的一律跳过并给出可执行建议；
+    //   · 可写（Documents）：保持原有全部修复能力。
+    BOOL readOnly = SPIsInAppBundle(root);
+
     // ⓪ 空间：展开约 550MB、重装需要 1.1GB 峰值，空间不够时解压会静默截断
     NSDictionary *fsAttr = [fm attributesOfFileSystemForPath:root error:NULL];
     NSNumber *freeSize = fsAttr[NSFileSystemFreeSize];
@@ -1398,14 +1423,16 @@ static BOOL SPMachOMagic(NSString *path) {
         [dirs addObject:[root stringByAppendingPathComponent:rel]];
     }
     NSInteger fixed = 0;
-    for (NSString *d in dirs) {
-        NSArray *list = [fm contentsOfDirectoryAtPath:d error:NULL];
-        for (NSString *f in list ?: @[]) {
-            NSString *p = [d stringByAppendingPathComponent:f];
-            BOOL isDir = NO;
-            if (![fm fileExistsAtPath:p isDirectory:&isDir] || isDir) continue;
-            if ([fm isExecutableFileAtPath:p]) continue;
-            if ([fm setAttributes:@{NSFilePosixPermissions: @(0755)} ofItemAtPath:p error:NULL]) fixed++;
+    if (!readOnly) {
+        for (NSString *d in dirs) {
+            NSArray *list = [fm contentsOfDirectoryAtPath:d error:NULL];
+            for (NSString *f in list ?: @[]) {
+                NSString *p = [d stringByAppendingPathComponent:f];
+                BOOL isDir = NO;
+                if (![fm fileExistsAtPath:p isDirectory:&isDir] || isDir) continue;
+                if ([fm isExecutableFileAtPath:p]) continue;
+                if ([fm setAttributes:@{NSFilePosixPermissions: @(0755)} ofItemAtPath:p error:NULL]) fixed++;
+            }
         }
     }
     if (fixed > 0) [repairs addObject:[NSString stringWithFormat:@"恢复可执行位 %ld 个", (long)fixed]];
@@ -1414,20 +1441,25 @@ static BOOL SPMachOMagic(NSString *path) {
     // —— 用包内 ldid 补签，并真跑一次 shell 验证；不通过就明确提示重新展开。
     {
         if (![self shellRunsAtRoot:root]) {
-            NSInteger signedCount = [self resignToolchainAtRoot:root progress:nil];
-            if ([self shellRunsAtRoot:root]) {
-                [repairs addObject:@"补签工具链（shell 恢复可执行）"];
-            } else if (signedCount < 0) {
-                [repairs addObject:@"shell 不能执行：找不到可执行的 ldid"];
+            if (readOnly) {
+                // 包内文件运行期不能改签名，补签一定失败 —— 直接给出下一步。
+                [repairs addObject:@"包内 shell 不能执行：请用 TrollStore 重新安装 App"];
             } else {
-                [repairs addObject:@"shell 仍不能执行（已补签），建议重新展开工具链"];
+                NSInteger signedCount = [self resignToolchainAtRoot:root progress:nil];
+                if ([self shellRunsAtRoot:root]) {
+                    [repairs addObject:@"补签工具链（shell 恢复可执行）"];
+                } else if (signedCount < 0) {
+                    [repairs addObject:@"shell 不能执行：找不到可执行的 ldid"];
+                } else {
+                    [repairs addObject:@"shell 仍不能执行（已补签），建议重新展开工具链"];
+                }
             }
         }
     }
 
     // ①.6 Theos 自己的脚本（logos.pl / dm.pl …）：解包后经常是 0644，
     // make 会直接 exec 它们，缺执行位就是 Permission denied。
-    {
+    if (!readOnly) {
         NSInteger fixedBins = 0;
         for (NSString *rel in @[@"theos-full/bin", @"theos-runtime/bin", @"theos/bin"]) {
             NSString *d = [root stringByAppendingPathComponent:rel];
@@ -1445,7 +1477,7 @@ static BOOL SPMachOMagic(NSString *path) {
     // ② theos-full 缺 makefiles（平铺布局打包后常见）
     NSString *tf = [root stringByAppendingPathComponent:@"theos-full"];
     NSString *tfCommon = [tf stringByAppendingPathComponent:@"makefiles/common.mk"];
-    if (![fm fileExistsAtPath:tfCommon]) {
+    if (!readOnly && ![fm fileExistsAtPath:tfCommon]) {
         NSString *flatCommon = [root stringByAppendingPathComponent:@"makefiles/common.mk"];
         if ([fm fileExistsAtPath:flatCommon]) {
             [fm createDirectoryAtPath:tf withIntermediateDirectories:YES attributes:nil error:NULL];
@@ -1466,27 +1498,69 @@ static BOOL SPMachOMagic(NSString *path) {
     for (NSString *p in ldidCands) if ([fm isExecutableFileAtPath:p]) { hasLdid = YES; break; }
     if (!hasLdid) [repairs addObject:@"缺少 ldid（补签会被跳过）"];
 
-    // ④ SDK
+    // ④ SDK：真正参与构建的是 $THEOS/sdks（可写覆盖层）。包内 theos-full 只读，
+    // 往里面复制 SDK 一定失败，以前还会谎报「注入 SDK n 个」。
+    // 现在：先看覆盖层与包内是否已有 SDK；没有才从包内的几个位置往覆盖层注入。
     NSString *sdks = [tf stringByAppendingPathComponent:@"sdks"];
-    NSArray *sdkList = [fm contentsOfDirectoryAtPath:sdks error:NULL];
-    if (sdkList.count == 0) {
+    NSString *writableSDKs = [[self theosPath] stringByAppendingPathComponent:@"sdks"];
+    NSMutableArray<NSString *> *sdkNames = [NSMutableArray array];
+    for (NSString *dir in @[sdks ?: @"", writableSDKs ?: @""]) {
+        if (!dir.length) continue;
+        for (NSString *name in [fm contentsOfDirectoryAtPath:dir error:NULL] ?: @[]) {
+            if ([name hasSuffix:@".sdk"] && ![sdkNames containsObject:name]) [sdkNames addObject:name];
+        }
+    }
+    if (sdkNames.count == 0) {
+        NSMutableArray<NSString *> *sources = [NSMutableArray array];
+        for (NSString *rel in @[@"sdks", @"theos-full/sdks", @"theos-root/theos/sdks"]) {
+            NSString *dir = [root stringByAppendingPathComponent:rel];
+            for (NSString *name in [fm contentsOfDirectoryAtPath:dir error:NULL] ?: @[]) {
+                if (![name hasSuffix:@".sdk"]) continue;
+                NSString *src = [dir stringByAppendingPathComponent:name];
+                if (![sources containsObject:src]) [sources addObject:src];
+            }
+        }
+        if (sources.count && writableSDKs.length) {
+            [fm createDirectoryAtPath:writableSDKs withIntermediateDirectories:YES attributes:nil error:NULL];
+            NSInteger injected = 0;
+            for (NSString *src in sources) {
+                NSString *to = [writableSDKs stringByAppendingPathComponent:src.lastPathComponent];
+                if ([fm fileExistsAtPath:to]) continue;
+                // 软链优先：SDK 几十 MB～几百 MB，复制既慢又占双份空间。
+                // bundle 只读但可以被链接，构建读它没问题。
+                if ([fm createSymbolicLinkAtPath:to withDestinationPath:src error:NULL]
+                    || [fm copyItemAtPath:src toPath:to error:NULL]) injected++;
+            }
+            if (injected) {
+                [repairs addObject:[NSString stringWithFormat:@"注入 SDK %ld 个（可写覆盖层）", (long)injected]];
+            } else {
+                [repairs addObject:@"SDK 注入失败：覆盖层不可写"];
+            }
+        } else if (!sources.count) {
+            [repairs addObject:@"没有 iOS SDK（需在「设置 → SDK」导入）"];
+        }
+    } else if (!readOnly) {
+        // 可写运行时：保持旧行为，把顶层 sdks 补一份到 theos-full/sdks。
         NSArray *flat = [fm contentsOfDirectoryAtPath:[root stringByAppendingPathComponent:@"sdks"] error:NULL];
-        if (flat.count > 0) {
+        BOOL tfHasSDK = NO;
+        for (NSString *x in sdkNames) {
+            if ([fm fileExistsAtPath:[sdks stringByAppendingPathComponent:x]]) { tfHasSDK = YES; break; }
+        }
+        if (!tfHasSDK && flat.count > 0) {
             [fm createDirectoryAtPath:sdks withIntermediateDirectories:YES attributes:nil error:NULL];
+            NSInteger copied = 0;
             for (NSString *x in flat) {
                 NSString *from = [[root stringByAppendingPathComponent:@"sdks"] stringByAppendingPathComponent:x];
                 NSString *to = [sdks stringByAppendingPathComponent:x];
                 if ([fm fileExistsAtPath:to]) continue;
-                [fm copyItemAtPath:from toPath:to error:NULL];
+                if ([fm copyItemAtPath:from toPath:to error:NULL]) copied++;
             }
-            [repairs addObject:[NSString stringWithFormat:@"注入 SDK %lu 个", (unsigned long)flat.count]];
-        } else {
-            [repairs addObject:@"没有 iOS SDK（需在「设置 → SDK」导入）"];
+            if (copied) [repairs addObject:[NSString stringWithFormat:@"注入 SDK %ld 个", (long)copied]];
         }
     }
     // ⑤ 旧版嵌套目录（1.4.34 及更早的坏包解成 Toolchain/Toolchain/…）
     NSString *nested = [root stringByAppendingPathComponent:@"Toolchain"];
-    if ([fm fileExistsAtPath:[nested stringByAppendingPathComponent:@"theos-root"]]
+    if (!readOnly && [fm fileExistsAtPath:[nested stringByAppendingPathComponent:@"theos-root"]]
         && ![fm fileExistsAtPath:[root stringByAppendingPathComponent:@"theos-root"]]) {
         NSInteger moved = 0;
         for (NSString *x in [fm contentsOfDirectoryAtPath:nested error:NULL] ?: @[]) {
@@ -1501,7 +1575,8 @@ static BOOL SPMachOMagic(NSString *path) {
 
     // ⑥ 悬空符号链接：目标被删后 find/ldid 会直接报错
     NSInteger dangling = 0;
-    for (NSString *d in dirs) {
+    NSArray<NSString *> *linkDirs = readOnly ? @[] : dirs;
+    for (NSString *d in linkDirs) {
         for (NSString *f in [fm contentsOfDirectoryAtPath:d error:NULL] ?: @[]) {
             NSString *p = [d stringByAppendingPathComponent:f];
             if (![fm destinationOfSymbolicLinkAtPath:p error:NULL]) continue;
@@ -1515,7 +1590,10 @@ static BOOL SPMachOMagic(NSString *path) {
     // （上游 BundledToolchain 里没有 helpers/perl，但 theos-root/usr/bin/perl 在；
     //   Theos 的 bin/*.pl 与不少脚本按 helpers/perl 找解释器）
     NSString *hp = [root stringByAppendingPathComponent:@"helpers/perl"];
-    if (![fm isExecutableFileAtPath:hp]) {
+    if (![fm isExecutableFileAtPath:hp] && readOnly) {
+        // 包内只读：补不了，只能如实报告（构建时若报「cannot execute」就是这个）
+        [repairs addObject:@"包内缺 helpers/perl（需重装 App 或从「导入运行时」提供）"];
+    } else if (![fm isExecutableFileAtPath:hp]) {
         NSArray *perlSrcs = @[[root stringByAppendingPathComponent:@"theos-root/usr/bin/perl"],
                               [root stringByAppendingPathComponent:@"usr/bin/perl"],
                               [root stringByAppendingPathComponent:@"ios-tools/usr/bin/perl"]];
@@ -1544,14 +1622,17 @@ static BOOL SPMachOMagic(NSString *path) {
     // ⑨ SDK 完整性：目录在但缺 SDKSettings.json / usr/include 就是坏包，
     // 直接 make 只会报「chosen SYSROOT does not exist」，看不出根因。
     NSMutableArray *brokenSDK = [NSMutableArray array];
-    for (NSString *x in sdkList ?: @[]) {
-        if (![x.pathExtension isEqualToString:@"sdk"]) continue;
-        NSString *sd = [sdks stringByAppendingPathComponent:x];
-        // 只认 SDKSettings：不同版本 SDK 的 Header 布局不同（usr/include 可能不存在
-        // 或是指向 InsideSDK 的软链），拿它当判据会误报「SDK 不完整」。
-        if (![fm fileExistsAtPath:[sd stringByAppendingPathComponent:@"SDKSettings.json"]]
-            && ![fm fileExistsAtPath:[sd stringByAppendingPathComponent:@"SDKSettings.plist"]])
-            [brokenSDK addObject:x];
+    for (NSString *dir in @[sdks ?: @"", writableSDKs ?: @""]) {
+        if (!dir.length) continue;
+        for (NSString *x in [fm contentsOfDirectoryAtPath:dir error:NULL] ?: @[]) {
+            if (![x.pathExtension isEqualToString:@"sdk"]) continue;
+            NSString *sd = [dir stringByAppendingPathComponent:x];
+            // 只认 SDKSettings：不同版本 SDK 的 Header 布局不同（usr/include 可能不存在
+            // 或是指向 InsideSDK 的软链），拿它当判据会误报「SDK 不完整」。
+            BOOL good = [fm fileExistsAtPath:[sd stringByAppendingPathComponent:@"SDKSettings.json"]]
+                     || [fm fileExistsAtPath:[sd stringByAppendingPathComponent:@"SDKSettings.plist"]];
+            if (!good && ![brokenSDK containsObject:x]) [brokenSDK addObject:x];
+        }
     }
     if (brokenSDK.count)
         [repairs addObject:[NSString stringWithFormat:@"SDK 不完整：%@（重新导入）",
@@ -1566,7 +1647,7 @@ static BOOL SPMachOMagic(NSString *path) {
         if ([fm isExecutableFileAtPath:cand]) { perlPath = cand; break; }
     }
     NSInteger rebased = 0;
-    if (perlPath.length) {
+    if (perlPath.length && !readOnly) {
         NSString *bin = [self.theosPath stringByAppendingPathComponent:@"bin"];
         for (NSString *f in [fm contentsOfDirectoryAtPath:bin error:NULL] ?: @[]) {
             if (![[f pathExtension] isEqualToString:@"pl"]) continue;
@@ -1602,7 +1683,12 @@ static BOOL SPMachOMagic(NSString *path) {
         NSString *line = [NSString stringWithFormat:@"%@ %@ %@\n",
                           [NSDate date], ok ? @"OK" : @"FAIL",
                           repairs.count ? [repairs componentsJoinedByString:@"；"] : (err.localizedDescription ?: @"无问题")];
-        NSString *log = [[self.installRoot stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"selfheal.log"];
+        // 包内工具链的上级目录是 /var/containers/Bundle/Application/<UUID>/（只读），
+        // 写在那里会静默失败，自检日志就永远看不到。统一写 Documents/Workbench。
+        NSString *logDir = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/Workbench"];
+        [[NSFileManager defaultManager] createDirectoryAtPath:logDir
+                                  withIntermediateDirectories:YES attributes:nil error:NULL];
+        NSString *log = [logDir stringByAppendingPathComponent:@"selfheal.log"];
         NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:log];
         if (!fh) { [[NSFileManager defaultManager] createFileAtPath:log contents:nil attributes:nil]; fh = [NSFileHandle fileHandleForWritingAtPath:log]; }
         [fh seekToEndOfFile]; [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]]; [fh closeFile];
@@ -1630,6 +1716,14 @@ static BOOL SPMachOMagic(NSString *path) {
             BOOL badSDK = NO;
             for (NSString *r in repairs) if ([r hasPrefix:@"SDK 不完整"]) { badSDK = YES; break; }
             if (!ok || !hasTheos || badSDK) {
+                // 包内工具链是只读的：重装/展开在运行期不可能成功，
+                // 以前这里会空跑一遍「重新展开」然后报成功，纯属误导。
+                if (SPIsInAppBundle(self.installRoot)) {
+                    [repairs addObject:@"包内工具链不完整或不可执行：请用 TrollStore 重新安装 App"];
+                    finish(NO, [NSError errorWithDomain:@"WB" code:3 userInfo:@{
+                        NSLocalizedDescriptionKey: @"包内工具链随 App 安装，运行期无法重新展开。请重新安装 App（安装时会重新签名整个 bundle）。"}]);
+                    return;
+                }
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [repairs addObject:@"关键文件缺失 → 重新展开工具链"];
                     [self reinstallWithProgress:progress completion:^(BOOL rok, NSError *err) {

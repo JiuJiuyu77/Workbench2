@@ -117,28 +117,41 @@ static BOOL WBFileExists(NSString *p) {
                                  detail:root.length ? root : @"无法定位 bundle 路径"
                                    hint:root.length ? nil : @"安装包可能损坏，请重新安装"]];
 
-    // 2. SDK（内置 Toolchain/sdks，Theos 直接使用）
-    // 工具链现在是包内 Toolchain.tar.gz，首启解到 Documents：检查实际安装目录。
+    // 2. SDK：构建实际用的是 $THEOS/sdks（可写覆盖层），包内可能同时存在
+    //    Toolchain/sdks 与 Toolchain/theos-full/sdks。三处都看一遍，
+    //    任意一个带 SDKSettings 的 SDK 即视为可用。
+    //    （以前写死「16.5 + usr/include/stdio.h」，布局一变就误报工具链损坏，
+    //      而 usr/include 在很多 SDK 里本来就是指向 InsideSDK 的软链。）
     NSString *tc = [SPToolchainInstaller shared].installRoot ?: [root stringByAppendingPathComponent:@"Toolchain"];
     if (!WBPathIsDir(tc)) tc = root;
-    NSString *sdks = [tc stringByAppendingPathComponent:@"sdks"];
+    NSMutableArray<NSString *> *sdkDirs = [NSMutableArray array];
+    SPToolchainInstaller *inst = [SPToolchainInstaller shared];
+    if (inst.theosPath.length) [sdkDirs addObject:[inst.theosPath stringByAppendingPathComponent:@"sdks"]];
+    for (NSString *rel in @[@"sdks", @"theos-full/sdks", @"theos-root/theos/sdks"]) {
+        [sdkDirs addObject:[tc stringByAppendingPathComponent:rel]];
+    }
     NSMutableArray<NSString *> *sdkVersions = [NSMutableArray array];
-    for (NSString *name in [fm contentsOfDirectoryAtPath:sdks error:NULL] ?: @[]) {
-        if ([name hasPrefix:@"iPhoneOS"] && [name hasSuffix:@".sdk"]) {
-            [sdkVersions addObject:[name substringWithRange:NSMakeRange(8, name.length - 12)]];
+    NSString *firstSDK = nil;
+    for (NSString *dir in sdkDirs) {
+        for (NSString *name in [fm contentsOfDirectoryAtPath:dir error:NULL] ?: @[]) {
+            if (![name hasPrefix:@"iPhoneOS"] || ![name hasSuffix:@".sdk"]) continue;
+            NSString *full = [dir stringByAppendingPathComponent:name];
+            BOOL hasSettings = WBFileExists([full stringByAppendingPathComponent:@"SDKSettings.json"])
+                            || WBFileExists([full stringByAppendingPathComponent:@"SDKSettings.plist"]);
+            if (!hasSettings) continue;
+            NSString *v = [name substringWithRange:NSMakeRange(8, name.length - 12)];
+            if ([sdkVersions containsObject:v]) continue;
+            [sdkVersions addObject:v];
+            if (!firstSDK) firstSDK = full;
         }
     }
-    NSString *builtinSDK = [sdks stringByAppendingPathComponent:@"iPhoneOS16.5.sdk"];
-    BOOL sdkSettings = WBFileExists([builtinSDK stringByAppendingPathComponent:@"SDKSettings.plist"]);
-    BOOL sdkHeaders = WBFileExists([builtinSDK stringByAppendingPathComponent:@"usr/include/stdio.h"]);
-    [items addObject:[WBHealthItem item:@"sdk.builtin" title:@"内置 iOS 16.5 SDK"
-                                  level:(sdkSettings && sdkHeaders) ? WBHealthLevelOK : WBHealthLevelFail
-                                 detail:(sdkSettings && sdkHeaders)
-                                        ? [NSString stringWithFormat:@"可用版本：%@", [sdkVersions componentsJoinedByString:@", "] ?: @"16.5"]
-                                        : [NSString stringWithFormat:@"SDKSettings=%@ · stdio.h=%@",
-                                           sdkSettings ? @"有" : @"缺", sdkHeaders ? @"有" : @"缺"]
-                                   hint:(sdkSettings && sdkHeaders) ? nil : @"内置工具链不完整，请重新安装 ipa"]];
-
+    [sdkVersions sortUsingSelector:@selector(compare:)];
+    BOOL sdkOK = firstSDK.length > 0;
+    [items addObject:[WBHealthItem item:@"sdk.builtin" title:@"内置 iOS SDK"
+                                  level:sdkOK ? WBHealthLevelOK : WBHealthLevelFail
+                                 detail:sdkOK ? [NSString stringWithFormat:@"可用版本：%@", [sdkVersions componentsJoinedByString:@", "]]
+                                              : @"没有找到带 SDKSettings 的 iPhoneOS*.sdk"
+                                   hint:sdkOK ? nil : @"内置工具链不完整，请重新安装 ipa 或导入 SDK"]];
     // 3. 工具链组件
     NSArray *toolchainChecks = @[
         @[@"theos.makefiles", @"theos-full/makefiles/common.mk", @"Theos makefiles"],
