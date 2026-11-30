@@ -11,6 +11,8 @@ Workbench ObjC 静态检查（零依赖，CI 可直接跑）
   W2 方法体超过阈值                    → 难维护、难测试
   W3 error:NULL 吞错                   → 失败无现场
   W4 硬编码开发者路径                  → 真机上必然失败
+  E4 pipe 的 fd 数组未初始化就 close    → 关掉无关 fd（socket/文件），随机故障
+  W5 重复创建 NSTimer 未先 invalidate   → 旧定时器继续跑，泄漏 + 重复刷新
 
 用法：
     python3 scripts/lint_objc.py [--top 10] [--strict]
@@ -29,6 +31,11 @@ APP = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 
 
 SELECTOR = re.compile(r'^\s*([+-])\s*\(([^)]*)\)\s*([A-Za-z_][A-Za-z0-9_]*)', re.M)
 ERROR_NULL = re.compile(r'error:\s*NULL')
+# 未带初始化的 2 元 fd 数组：pipe() 自己失败时内容未定义，close() 会误关别的 fd
+# 支持 `int pfd[2];` 与 `int pfd[2], efd[2];` 两种写法
+FD_STMT = re.compile(r'\bint\s+([^;{}()]+);')
+FD_ITEM = re.compile(r'^\s*([A-Za-z_]\w*)\s*\[\s*2\s*\]\s*$')
+TIMER_ASSIGN = re.compile(r'self\.([A-Za-z_]\w*)\s*=\s*\[\s*NSTimer\b')
 HARDCODED = re.compile(r'"(/(?:Users|root|home)/[^"]*)"')
 STRING_CMP = re.compile(r'(?<![=!<>+\-*/&|^])\b(?:[A-Za-z_]\w*(?:\.\w+)*)\s*==\s*"[^"]*"')
 STRING_CMP2 = re.compile(r'"[^"]*"\s*==\s*[A-Za-z_]\w*')
@@ -174,6 +181,32 @@ def main():
             if re.search(r'\[self\s', body) or re.search(r'(?<![\w.])self\.', body):
                 line = code.count('\n', 0, m.start()) + 1
                 warns['W1'].append('%s:%d block 强捕获 self 赋给属性' % (os.path.basename(path), line))
+        # E4：未初始化的 fd 数组 + pipe() + close(x[0])
+        for stmt in FD_STMT.finditer(code):
+            declared = []
+            for item in stmt.group(1).split(','):
+                if '=' in item:
+                    continue                      # 有初始化就不算
+                mm = FD_ITEM.match(item)
+                if mm:
+                    declared.append(mm.group(1))
+            for var in declared:
+                if not re.search(r'pipe\(\s*%s\s*\)' % var, code):
+                    continue
+                if not re.search(r'close\(\s*%s\s*\[\s*0\s*\]' % var, code):
+                    continue
+                line = code.count('\n', 0, stmt.start()) + 1
+                errors.append(('E4', path,
+                               '第 %d 行 %s[2] 未初始化，pipe 失败后 close 会误关其它 fd' % (line, var)))
+        # W5：重复创建 NSTimer 之前没有 invalidate（同一行或前两行）
+        src_lines = raw.splitlines()
+        for m in TIMER_ASSIGN.finditer(raw):
+            line_no = raw.count('\n', 0, m.start())
+            window = '\n'.join(src_lines[max(0, line_no - 2):line_no + 1])
+            if 'invalidate' in window:
+                continue
+            warns['W5'].append('%s:%d self.%s 重复创建未 invalidate'
+                               % (os.path.basename(path), line_no + 1, m.group(1)))
         for m in HARDCODED.finditer(raw):
             line = raw.count('\n', 0, m.start()) + 1
             warns['W4'].append('%s:%d %s' % (os.path.basename(path), line, m.group(1)))
@@ -226,7 +259,8 @@ def main():
         for lvl, where, msg in errors[:args.top * 2]:
             print('  %s  %-38s %s' % (lvl, os.path.basename(str(where))[:38], msg))
     for key, title in (('W1', 'block 强捕获 self'), ('W2', '超长方法'),
-                       ('W3', 'error:NULL 吞错'), ('W4', '硬编码开发者路径')):
+                       ('W3', 'error:NULL 吞错'), ('W4', '硬编码开发者路径'),
+                       ('W5', '重复创建 NSTimer')):
         items = warns.get(key, [])
         if not items:
             continue
@@ -239,7 +273,7 @@ def main():
     if not errors and not warns:
         print('\n干净。')
     print()
-    hard = [e for e in errors if e[0] in ('E1', 'E2', 'E3')]
+    hard = [e for e in errors if e[0] in ('E1', 'E2', 'E3', 'E4')]
     if hard:
         print('结论：%d 个错误级问题' % len(hard))
         return 1

@@ -16,7 +16,7 @@ NSError *TFAIError(NSInteger code, NSString *message){
 @end
 @implementation TFAIBuildTasks
 - (void)viewDidLoad{[super viewDidLoad];self.title=@"构建任务队列";self.tableView.rowHeight=UITableViewAutomaticDimension;self.tableView.estimatedRowHeight=82;}
-- (void)viewWillAppear:(BOOL)animated{[super viewWillAppear:animated];[self reload];__weak typeof(self) weak=self;self.timer=[NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *t){[weak reload];}];}
+- (void)viewWillAppear:(BOOL)animated{[super viewWillAppear:animated];[self.timer invalidate];[self reload];__weak typeof(self) weak=self;self.timer=[NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *t){[weak reload];}];}
 - (void)viewDidDisappear:(BOOL)animated{[super viewDidDisappear:animated];[self.timer invalidate];self.timer=nil;}
 - (void)reload{self.rows=[TFAIBuildQueue.shared.tasks reverseObjectEnumerator].allObjects;[self.tableView reloadData];}
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s{return self.rows.count;}

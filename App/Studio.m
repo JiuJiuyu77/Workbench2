@@ -1297,7 +1297,7 @@ static void OpenLinuxProjectTerminal(UIViewController *host,NSString *root){
    // runProof 可能在「工具链未就绪 / 已有构建」时直接 return，lastBuild 仍为空。
    // 以前这里继续拼路径写 JSON，writeToFile:nil 会抛异常闪退。
    if(!self.engine.lastBuild.length){self.busy=NO;self.editor.editable=YES;self.statusPanel.hidden=YES;self.logTitle.text=@"无法开始构建";self.logDetail.text=self.engine.console.text?:@"工具链未就绪";self.logIcon.image=[UIImage systemImageNamed:@"xmark.circle.fill"];self.logIcon.tintColor=UIColor.systemRedColor;[[TMCGitAutomation shared] buildFinished:self.root success:NO];Message(self,@"无法开始构建",self.engine.console.text?:@"工具链未就绪，请先到「设置 → 工具链」检查。");return;}
-   NSString *ownerPath=self.engine.lastBuild.length?[self.engine.lastBuild stringByAppendingPathComponent:@".studio-cache-owner.json"]:nil;if(ownerPath.length)JSONWrite(@{@"project":self.root?:@"",@"projectKey":self.cacheOwner?:@"",@"snapshot":snap?:@"",@"sessionID":sessionID?:@""},ownerPath,nil);[self rememberBuildCache];if(self.busy)self.timer=[NSTimer scheduledTimerWithTimeInterval:.35 repeats:YES block:^(NSTimer *timer){[weakSelf refreshBuild];}];
+   NSString *ownerPath=self.engine.lastBuild.length?[self.engine.lastBuild stringByAppendingPathComponent:@".studio-cache-owner.json"]:nil;if(ownerPath.length)JSONWrite(@{@"project":self.root?:@"",@"projectKey":self.cacheOwner?:@"",@"snapshot":snap?:@"",@"sessionID":sessionID?:@""},ownerPath,nil);[self rememberBuildCache];if(self.busy){[self.timer invalidate];self.timer=[NSTimer scheduledTimerWithTimeInterval:.35 repeats:YES block:^(NSTimer *timer){[weakSelf refreshBuild];}];}
   });
  });
 }

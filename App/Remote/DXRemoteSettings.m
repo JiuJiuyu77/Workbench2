@@ -23,7 +23,7 @@
 @end
 @implementation DXRemoteSettings
 - (void)viewDidLoad{[super viewDidLoad];self.title=@"远程连接";self.tableView.rowHeight=UITableViewAutomaticDimension;self.tableView.estimatedRowHeight=64;[self tick];}
-- (void)viewWillAppear:(BOOL)animated{[super viewWillAppear:animated];self.timer=[NSTimer timerWithTimeInterval:1 target:self selector:@selector(tick) userInfo:nil repeats:YES];[[NSRunLoop mainRunLoop] addTimer:self.timer forMode:NSRunLoopCommonModes];}
+- (void)viewWillAppear:(BOOL)animated{[super viewWillAppear:animated];[self.timer invalidate];self.timer=[NSTimer timerWithTimeInterval:1 target:self selector:@selector(tick) userInfo:nil repeats:YES];[[NSRunLoop mainRunLoop] addTimer:self.timer forMode:NSRunLoopCommonModes];}
 - (void)viewWillDisappear:(BOOL)animated{[super viewWillDisappear:animated];[self.timer invalidate];self.timer=nil;}
 - (NSString *)codeDetail{
  if([self.snapshot[@"codeMode"] isEqual:@"fixed"])return [NSString stringWithFormat:@"%@ · 固定码，手动更换前有效",self.snapshot[@"code"]?:@""];

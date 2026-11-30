@@ -1,3 +1,52 @@
+## 1.4.46 · Build351
+
+**代码审查：子进程链路三处真缺陷 + 定时器泄漏**
+
+本轮按「先读代码、再改」的方式审查了 SPSession / SPBuilder / SPToolchainInstaller /
+SPProcessGuard / ArchiveImport 等核心路径，修掉 4 类会真实咬人的问题，并把其中两类
+补进静态检查（下次改坏会直接失败）。
+
+1. **pipe 失败时 close 未初始化的 fd**（`SPSession.launch`）
+   `int pfd[2], efd[2];` 未初始化；`pipe(pfd)` 自己失败时数组里是栈上的随机值，
+   失败清理却照常 `close(pfd[0])`。轻则关掉 App 自己的 socket / 文件句柄（随后网络、
+   写文件随机失败），重则关掉 stdin/stdout。现在数组初始化为 `-1`，并且 `efd` 也做同样清理。
+
+2. **spawn 降级链把原 argv 直接交给 /bin/sh**（`SPSession.launch`）
+   指定二进制起不来时会退到 `/bin/sh`，但传的是原 argv：`sh` 会把 `argv[1]` 当脚本文件。
+   - 有参数时 → 参数被当脚本执行（莫名语法错误）
+   - 无参数时 → `sh` 去读 stdin，EOF 后 **exit 0**：明明没跑起来的命令变成「成功」
+   现在按类型构造 argv：`#!` 脚本 → `sh <脚本> <参数…>`；shell 本身 → `sh <参数…>`；
+   普通二进制 → `sh -c 'exec "$0" "$@"' <二进制> <参数…>`（失败会带真实 errno 与
+   126/127 退出码，不再静默成功）。不存在的候选 shell 也会跳过。
+
+3. **临时构建脚本可能永远不删**（`SPSession.runShell`）
+   以前靠包装 `onFinish`/`internalCompletion` 来删 `wb-exec-*.sh`；调用方在 `runShell`
+   之后设置回调会把包装整个覆盖掉，临时脚本就留在 tmp 里（每构建一次留一个）。
+   改为 `cleanupPaths` 登记 + `finishNotifying` 统一删除，与调用方怎么设回调无关。
+
+4. **重复创建 NSTimer 未 invalidate**（4 处）
+   `TFAIISHub` / `TFAIBuildQueue` / `DXRemoteSettings` 的 `viewWillAppear`、
+   `StudioEditor` 构建完成的 0.35s 刷新定时器：连续进入或连续构建时旧 timer 不会被
+   回收，多个 timer 同时刷新（耗电、列表重复 reload、控制器不释放）。
+   现在创建前先 `invalidate`。
+
+**静态检查新增两项**（`scripts/lint_objc.py`，E 级仍会让 CI 失败）
+
+| 检查 | 等级 | 说明 |
+|---|---|---|
+| `pipe` 的 fd 数组未初始化就 `close` | E4 | 会误关无关 fd，故障随机且难复现 |
+| 重复创建 `NSTimer` 未先 `invalidate` | W5 | 旧定时器继续跑，泄漏 + 重复刷新 |
+
+E4 用 1.4.45 的 `SPSession.m` 回放验证过能命中；W5 在当前代码上 0 命中（4 处已修）。
+
+**审查过、确认没问题的点**（记录备查，见 `docs/AUDIT-1.4.46.md`）：
+`TFAIBinary` 的十六进制解析（已有成对校验）、`TFShareTransfer` 的文件名解析（有长度
+守卫）、`SDKResources` 的版本号截取（前后缀已限定长度）、`ArchiveImport` 的解包路径
+（拒绝 `..`、软链、硬链）、`runSyncShell` 的主线程防护、`SPBuilder` 的产物导出已移出
+主线程。
+
+版本 1.4.46（351）。
+
 ## 1.4.45 · Build350
 
 **代码质量：新增静态检查 + 修真实缺陷**

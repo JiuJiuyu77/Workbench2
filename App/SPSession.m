@@ -96,6 +96,10 @@ void SPSessionReapAllChildren(void) {
 @property (nonatomic, strong) SPSession *keepAlive;
 /// AOJIT 试跑用：启动失败时不要通知完成（否则信号量提前释放，回退就废了）
 @property (nonatomic, assign) BOOL suppressLaunchFailureNotify;
+/// runShell 写出的临时脚本：会话结束时统一删除。
+/// 不包装 onFinish —— 调用方在 runShell 之后设置 onFinish 会把包装覆盖掉，
+/// 那些临时脚本就永远留在 tmp 里了（每构建一次留一个）。
+@property (nonatomic, strong) NSMutableArray<NSString *> *cleanupPaths;
 @end
 
 @implementation SPSession
@@ -121,6 +125,18 @@ static NSDictionary<NSString *, NSString *> *SPSanitizeEnvironment(NSDictionary 
     return [out copy];
 }
 
+/// 只读文件头判断是不是 #! 脚本（沙盒里这种文件不能直接 exec，
+/// 但可以用包内 bash 当解释器跑）。打开失败一律按非脚本处理。
+static BOOL SPFileLooksLikeScript(NSString *path) {
+    if (!path.length) return NO;
+    int fd = open(path.fileSystemRepresentation, O_RDONLY);
+    if (fd < 0) return NO;
+    char magic[2] = {0, 0};
+    ssize_t n = read(fd, magic, 2);
+    close(fd);
+    return n == 2 && magic[0] == '#' && magic[1] == '!';
+}
+
 - (instancetype)initWithEnvironment:(NSDictionary<NSString *, NSString *> *)env
                    workingDirectory:(NSString *)cwd {
     if ((self = [super init])) {
@@ -129,6 +145,7 @@ static NSDictionary<NSString *, NSString *> *SPSanitizeEnvironment(NSDictionary 
         _outBuf = [NSMutableString string];
         _errBuf = [NSMutableString string];
         _readQueue = dispatch_queue_create("spark.session.read", DISPATCH_QUEUE_CONCURRENT);
+        _cleanupPaths = [NSMutableArray array];
         _pid = -1; _outFd = -1; _errFd = -1;
     }
     return self;
@@ -178,11 +195,15 @@ static NSDictionary<NSString *, NSString *> *SPSanitizeEnvironment(NSDictionary 
         if (resolved.length) exe = resolved;
     }
 
-    int pfd[2], efd[2];
+    // 必须初始化成 -1：pipe(pfd) 自己失败时数组里是未初始化的栈内容，
+    // 下面的失败清理会 close() 到任意 fd（可能关掉 App 自己的 socket / 文件句柄，
+    // 表现为随后网络或文件操作莫名其妙失败）。
+    int pfd[2] = {-1, -1}, efd[2] = {-1, -1};
     // pipe 失败必须走完成回调：否则调用方（构建流程）会一直等 onFinish，
     // 表现就是「点了构建没反应」。
     if (pipe(pfd) != 0 || pipe(efd) != 0) {
         if (pfd[0] >= 0) { close(pfd[0]); close(pfd[1]); }
+        if (efd[0] >= 0) { close(efd[0]); close(efd[1]); }
         SPLog(@"[!] 创建管道失败：errno=%d (%s)", errno, strerror(errno));
         SPCommandResult *fail = [SPCommandResult new];
         fail.exitCode = -1;
@@ -263,25 +284,59 @@ static NSDictionary<NSString *, NSString *> *SPSanitizeEnvironment(NSDictionary 
     }
 
     // 深度根治 spawn 稳定性：
-    // 若指定路径（如 helpers/bash 或工具链 shell）因沙盒、无执行位、架构不匹配等起不来，
-    // 自动按降级链重试：
-    //   1. 若当前不是 /bin/sh，先尝试系统 /bin/sh；
-    //   2. 若 /bin/sh 仍失败，尝试 /var/jb/bin/sh（越狱环境）；
-    //   3. 若均失败，尝试纯静态兜底或 sh。
+    // 若指定路径（helpers/bash、脚本、工具链二进制）因沙盒、无执行位、架构不匹配等
+    // 起不来，按降级链重试：/bin/sh → /var/jb/bin/sh → /bin/bash。
+    //
+    // **不能把原来的 argv 原样交给 sh**：sh 会把 argv[1] 当脚本文件。
+    //   · 原 argv[1] 是命令参数时 → 参数被当成脚本去执行（语法错误）
+    //   · 没有参数时 → sh 去读 stdin，EOF 后 exit 0 —— 明明没跑起来的命令变成「成功」
+    // 正确构造分三种：
+    //   · #! 脚本       → sh <脚本> <原参数…>
+    //   · shell 本身    → sh <原参数…>（原参数里就是脚本路径）
+    //   · 普通二进制    → sh -c 'exec "$0" "$@"' <二进制> <原参数…>
+    //     （exec 失败时 sh 会打印真实 errno 并以 126/127 退出，不再静默成功）
     if (rc != 0) {
+        NSArray<NSString *> *callArgs = args ?: @[];
+        BOOL isScript = SPFileLooksLikeScript(exe);
+        BOOL exeIsShell = [@[@"sh", @"bash", @"zsh", @"dash", @"ksh"]
+                           containsObject:exe.lastPathComponent];
         NSArray<NSString *> *fallbacks = @[@"/bin/sh", @"/var/jb/bin/sh", @"/bin/bash"];
         for (NSString *fb in fallbacks) {
             if ([fb isEqualToString:exe]) continue;
+            if (![[NSFileManager defaultManager] isExecutableFileAtPath:fb]) continue;
+
+            NSMutableArray<NSString *> *fbList = [NSMutableArray arrayWithObject:fb];
+            if (isScript) {
+                [fbList addObject:exe];
+                [fbList addObjectsFromArray:callArgs];
+            } else if (exeIsShell) {
+                [fbList addObjectsFromArray:callArgs];
+            } else {
+                [fbList addObjectsFromArray:@[@"-c", @"exec \"$0\" \"$@\"", exe]];
+                [fbList addObjectsFromArray:callArgs];
+            }
+
+            char **fbArgv = calloc(fbList.count + 1, sizeof(char *));
+            if (!fbArgv) continue;
+            for (NSUInteger i = 0; i < fbList.count; i++) {
+                id a = fbList[i];
+                const char *cstr = [a isKindOfClass:NSString.class] ? [(NSString *)a UTF8String] : "";
+                fbArgv[i] = strdup(cstr ? cstr : "");
+            }
+            fbArgv[fbList.count] = NULL;
+
             posix_spawnattr_t fbAttr;
             posix_spawnattr_init(&fbAttr);
             posix_spawnattr_setflags(&fbAttr, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF);
             posix_spawnattr_setpgroup(&fbAttr, 0);
             sigset_t fds; sigemptyset(&fds); sigaddset(&fds, SIGPIPE);
             posix_spawnattr_setsigdefault(&fbAttr, &fds);
-            
-            int rcFb = posix_spawn(&child, fb.fileSystemRepresentation, &actions, &fbAttr, argv, envp);
+
+            int rcFb = posix_spawn(&child, fb.fileSystemRepresentation, &actions, &fbAttr, fbArgv, envp);
             posix_spawnattr_destroy(&fbAttr);
             SPLog(@"[!] 尝试启动 %@ 失败(%d)，降级使用 %@ 结果：%d", exe, rc, fb, rcFb);
+            for (NSUInteger i = 0; i < fbList.count; i++) free(fbArgv[i]);
+            free(fbArgv);
             if (rcFb == 0) {
                 rc = 0;
                 break;
@@ -458,6 +513,17 @@ static NSDictionary<NSString *, NSString *> *SPSanitizeEnvironment(NSDictionary 
 }
 
 - (void)finishNotifying {
+    // 会话结束（成功/失败/启动失败）都走这里：删除 runShell 写出的临时脚本。
+    // 只删一次：清空后后续调用不会重复处理。
+    NSArray<NSString *> *cleanup = nil;
+    @synchronized (self.cleanupPaths) {
+        if (self.cleanupPaths.count) {
+            cleanup = [self.cleanupPaths copy];
+            [self.cleanupPaths removeAllObjects];
+        }
+    }
+    for (NSString *p in cleanup) [[NSFileManager defaultManager] removeItemAtPath:p error:NULL];
+
     void (^internal)(SPCommandResult *) = self.internalCompletion;
     self.internalCompletion = nil;
     if (internal) internal(self.result);
@@ -630,23 +696,12 @@ static NSDictionary<NSString *, NSString *> *SPSanitizeEnvironment(NSDictionary 
     }
 
     chmod(tmpScript.fileSystemRepresentation, 0755);
-    int pid = [self launch:sh args:@[tmpScript]];
 
     // **不要用固定延时删除**：系统负载高时子进程可能 5 秒后才真正读到脚本，
     // 文件没了就会报 "No such file or directory"，看起来像构建脚本本身有错。
-    // 改为：等这次会话结束（onFinish）再删，脚本一定已经读完。
-    void (^previousFinish)(SPCommandResult *) = self.onFinish;
-    void (^previousInternal)(SPCommandResult *) = self.internalCompletion;
-    self.onFinish = ^(SPCommandResult *result) {
-        if (previousFinish) previousFinish(result);
-        [[NSFileManager defaultManager] removeItemAtPath:tmpScript error:NULL];
-    };
-    self.internalCompletion = ^(SPCommandResult *result) {
-        if (previousInternal) previousInternal(result);
-        [[NSFileManager defaultManager] removeItemAtPath:tmpScript error:NULL];
-    };
-
-    return pid;
+    // 改为：登记到 cleanupPaths，由 finishNotifying 在会话结束时统一删除。
+    @synchronized (self.cleanupPaths) { [self.cleanupPaths addObject:tmpScript]; }
+    return [self launch:sh args:@[tmpScript]];
 }
 
 - (int)runExecutable:(NSString *)exe arguments:(NSArray<NSString *> *)args {
