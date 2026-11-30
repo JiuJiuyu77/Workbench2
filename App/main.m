@@ -777,6 +777,26 @@ static void TMCMarkStartup(NSString *stage) {
     [DXRemoteService shared];
     TFAINotificationsRegister();[NSNotificationCenter.defaultCenter addObserver:self selector:@selector(openBuildQueueFromNotification:) name:@"TFAIOpenBuildQueue" object:nil];
     [NSUserDefaults.standardUserDefaults registerDefaults:@{@"StudioTheme":@1, @"StudioFont":@14, @"StudioSDKVersion":@"16.5", @"StudioDeploymentTarget":@"15.0"}];
+    // 迁移：dylix 时代留下的 StudioSDKVersion（如 14.5 / 26.0）在内置工具链里并不存在，
+    // 界面就会显示「编译 SDK：xx（未安装）」且构建直接失败。按实际 sdks 目录纠正一次。
+    {
+        NSUserDefaults *u = NSUserDefaults.standardUserDefaults;
+        NSString *cur = [u objectForKey:@"StudioSDKVersion"];
+        NSString *sdkDir = [[[SPToolchainInstaller shared] theosPath] stringByAppendingPathComponent:@"sdks"];
+        NSArray *items = [NSFileManager.defaultManager contentsOfDirectoryAtPath:sdkDir error:NULL];
+        NSMutableArray<NSString *> *vers = [NSMutableArray array];
+        for (NSString *n in items) {
+            if ([n hasPrefix:@"iPhoneOS"] && [n hasSuffix:@".sdk"])
+                [vers addObject:[n substringWithRange:NSMakeRange(8, n.length - 12)]];
+        }
+        if (vers.count && (!cur.length || ![vers containsObject:cur])) {
+            NSArray *sorted = [vers sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+                return [a compare:b options:NSNumericSearch];
+            }];
+            [u setObject:sorted.lastObject forKey:@"StudioSDKVersion"];
+            [u synchronize];
+        }
+    }
     if (!self.window.windowScene) {
         TMCMarkStartup(@"windowScene 缺失");
         self.window = self.window; // 保留对象，后续 UIKit 会在可用时补上

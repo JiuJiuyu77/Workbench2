@@ -1,3 +1,14 @@
+## 1.4.44 · Build349
+
+按真机自检结果（23 项全通过）+ 用户反馈修四处：
+
+1. **补齐 `helpers/perl`**：上游 `BundledToolchain` 里没有这个文件（`theos-root/usr/bin/perl` 倒是有）。自检现在优先建软链、失败再复制，并在报告里写「补齐 helpers/perl」。
+2. **「当前版本」整列显示未安装**：`WBVersionProbe` 靠 `clang --version` 这类命令取版本，子进程一失败就退回字符串「未安装」，看起来像没装。现在命令无输出时按工具名探测实际二进制路径，存在就显示「已安装（版本读取失败）」。
+3. **SDK「不完整」误报**：判据原先要求 `usr/include` 存在，但不同版本 SDK 的头文件布局不同（很多是指向 InsideSDK 的软链或没有该目录）。改为只认 `SDKSettings.json` / `SDKSettings.plist`，缺这两个才算坏。
+4. **清理 dylix 时代残留的编译 SDK 设置**：`StudioSDKVersion` 里可能存着 `14.5` / `26.0` 这类内置工具链里不存在的值，界面会显示「（未安装）」且构建直接失败。启动时按 `theosPath/sdks` 实际目录校正一次，取版本号最大的那个。
+
+版本 1.4.44（349）。
+
 ## 1.4.43 · Build348
 
 **按真机日志（quickbuild/selfheal）修的三处**

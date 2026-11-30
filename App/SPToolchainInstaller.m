@@ -1035,6 +1035,27 @@ static BOOL SPLinkStaysInside(NSString *destination, NSString *target, NSString 
     }
     if (dangling) [repairs addObject:[NSString stringWithFormat:@"清理悬空链接 %ld 个", (long)dangling]];
 
+    // ⑥.5 helpers/perl 缺失 → 从工具链里的 perl 复制一份
+    // （上游 BundledToolchain 里没有 helpers/perl，但 theos-root/usr/bin/perl 在；
+    //   Theos 的 bin/*.pl 与不少脚本按 helpers/perl 找解释器）
+    NSString *hp = [root stringByAppendingPathComponent:@"helpers/perl"];
+    if (![fm isExecutableFileAtPath:hp]) {
+        NSArray *perlSrcs = @[[root stringByAppendingPathComponent:@"theos-root/usr/bin/perl"],
+                              [root stringByAppendingPathComponent:@"usr/bin/perl"],
+                              [root stringByAppendingPathComponent:@"ios-tools/usr/bin/perl"]];
+        for (NSString *src in perlSrcs) {
+            if (![fm isExecutableFileAtPath:src]) continue;
+            [fm removeItemAtPath:hp error:NULL];
+            // 优先软链（省 3MB、随源更新），失败再复制
+            if ([fm createSymbolicLinkAtPath:hp withDestinationPath:src error:NULL]
+                || [fm copyItemAtPath:src toPath:hp error:NULL]) {
+                [fm setAttributes:@{NSFilePosixPermissions: @(0755)} ofItemAtPath:hp error:NULL];
+                [repairs addObject:@"补齐 helpers/perl"];
+            }
+            break;
+        }
+    }
+
     // ⑦ 关键入口点名：bash（子进程首选）与 perl（Theos 构建必需）
     NSArray *musts = @[@"helpers/bash", @"helpers/perl", @"theos-root/usr/bin/perl"];
     NSMutableArray *missing = [NSMutableArray array];
@@ -1050,10 +1071,10 @@ static BOOL SPLinkStaysInside(NSString *destination, NSString *target, NSString 
     for (NSString *x in sdkList ?: @[]) {
         if (![x.pathExtension isEqualToString:@"sdk"]) continue;
         NSString *sd = [sdks stringByAppendingPathComponent:x];
+        // 只认 SDKSettings：不同版本 SDK 的 Header 布局不同（usr/include 可能不存在
+        // 或是指向 InsideSDK 的软链），拿它当判据会误报「SDK 不完整」。
         if (![fm fileExistsAtPath:[sd stringByAppendingPathComponent:@"SDKSettings.json"]]
             && ![fm fileExistsAtPath:[sd stringByAppendingPathComponent:@"SDKSettings.plist"]])
-            [brokenSDK addObject:x];
-        else if (![fm fileExistsAtPath:[sd stringByAppendingPathComponent:@"usr/include"]])
             [brokenSDK addObject:x];
     }
     if (brokenSDK.count)

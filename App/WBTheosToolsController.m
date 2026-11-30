@@ -47,6 +47,24 @@ static NSMutableDictionary<NSString *, NSString *> *WBVersionCache(void) {
 /// 只在主线程读写（避免并发探测）。
 static BOOL gWBVersionProbing = NO;
 
+/// 工具名 → 可能的相对路径（用于命令跑不起来时兜底判断「装没装」）
+static NSArray<NSString *> *WBVersionFallbackPaths(NSString *tool) {
+    NSArray<NSString *> *rel;
+    if ([tool isEqualToString:@"clang"]) rel = @[@"ollvm/bin/clang", @"bin-lld/clang", @"theos-root/usr/bin/clang"];
+    else if ([tool isEqualToString:@"ld64"]) rel = @[@"theos-root/usr/bin/ld64", @"bin-lld/ld64"];
+    else if ([tool isEqualToString:@"ld64.lld"]) rel = @[@"bin-lld/ld64"];
+    else if ([tool isEqualToString:@"ldid"]) rel = @[@"theos-root/usr/bin/ldid", @"helpers/ldid"];
+    else if ([tool isEqualToString:@"make"]) rel = @[@"theos-root/usr/bin/make", @"helpers/make"];
+    else if ([tool isEqualToString:@"perl"]) rel = @[@"helpers/perl", @"theos-root/usr/bin/perl"];
+    else if ([tool isEqualToString:@"swiftc"]) rel = @[@"swift-toolchain/usr/bin/swiftc"];
+    else if ([tool isEqualToString:@"r2"]) rel = @[@"reverse/bin/r2"];
+    else rel = @[];
+    NSString *root = [SPToolchainInstaller shared].installRoot;
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSString *r in rel) [out addObject:[root stringByAppendingPathComponent:r]];
+    return out;
+}
+
 static NSString *WBVersionOutput(NSString *command) {
     SPCommandResult *result = [SPSession runSyncShell:command
                                           environment:[[SPToolchainInstaller shared] runtimeEnvironment]
@@ -56,6 +74,12 @@ static NSString *WBVersionOutput(NSString *command) {
     for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
         NSString *trimmed = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if (trimmed.length) return trimmed;
+    }
+    // 命令跑不起来（子进程失败/超时）时别一律写「未安装」：
+    // 只要二进制在，就说明装了，只是版本号读不到。
+    NSString *tool = [command componentsSeparatedByString:@" "].firstObject;
+    for (NSString *p in WBVersionFallbackPaths(tool)) {
+        if ([NSFileManager.defaultManager isExecutableFileAtPath:p]) return @"已安装（版本读取失败）";
     }
     return @"未安装";
 }
