@@ -1,3 +1,28 @@
+## 1.4.45 · Build350
+
+**代码质量：新增静态检查 + 修真实缺陷**
+
+`scripts/lint_objc.py`（零依赖，已接入 CI，E 级问题直接失败）：
+
+| 检查 | 等级 | 说明 |
+|---|---|---|
+| 同一 `@implementation` 内重复实现同一选择器 | E1 | 后者覆盖前者，行为不可预期 |
+| `NSString` 用 `==` 比较 | E2 | 概率性失效，极难复现 |
+| 头文件声明但全仓无实现 | E3 | 调用即 `unrecognized selector` 崩溃 |
+| block 强捕获 self 赋给属性 | W1 | 循环引用，控制器不释放 |
+| 方法体 > 150 行 | W2 | 难维护 |
+| `error:NULL` | W3 | 吞错，失败无现场 |
+| 硬编码 `/Users` `/root` 路径 | W4 | 真机必然失败 |
+
+全仓跑完结论：**E 级 0 个**（197 个源文件 / 21.5k 行）。E3 的 3 个命中都是误报，已让检查脚本认识它们：`TFAIContinuedCompatibility.h` 是 iOS 26 系统 API 声明（打了 `lint:external` 标记）、`Contracts.h` 是 `@protocol` 契约。
+
+同时修的两处真问题：
+
+1. **构建日志 O(n²)**：`CompilerController` 的 `onLine` 每条日志都 `stringByAppendingFormat` 改一次 `UITextView.text`，几千行的 Theos 构建会明显卡顿，且文本无限增长。改为攒批刷新（≤0.25s 一次）、总量封顶 200KB 保留尾部、`onFinish` 前强制 flush；顺手去掉了一层多余的 `dispatch_async(main)`。
+2. **选择器解析写对了**：检查脚本第一版把 `-tableView`（getter）与 `-tableView:numberOfRowsInSection:` 当成同一个方法，产生 109 条假阳性；现在按 `@implementation` 分块 + 解析完整 keyword 段，只报真问题。
+
+版本 1.4.45（350）。
+
 ## 1.4.44 · Build349
 
 按真机自检结果（23 项全通过）+ 用户反馈修四处：

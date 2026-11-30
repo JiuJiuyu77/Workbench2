@@ -182,17 +182,37 @@ extern UIViewController *TMCStorageBackup258Regression(void);
     __block BOOL succeeded = NO;
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
 
+    // onLine 在后台线程：每条都改一次 UITextView.text 是 O(n²)（几千行日志会明显卡），
+    // 而且文本无限增长会吃内存。这里攒批：最多每 0.25s 刷一次，总量上限 200KB 保留尾部。
+    NSMutableString *pendingLog = [NSMutableString string];
+    __block NSTimeInterval lastFlush = 0;
+    void (^flushLog)(void) = ^{
+        NSString *chunk = nil;
+        @synchronized (pendingLog) {
+            if (!pendingLog.length) return;
+            chunk = pendingLog.copy;
+            [pendingLog setString:@""];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!self.console) [self loadViewIfNeeded];
+            NSString *merged = [(self.console.text ?: @"") stringByAppendingString:chunk];
+            if (merged.length > 200 * 1024)
+                merged = [merged substringFromIndex:merged.length - 200 * 1024];
+            self.console.text = merged;
+        });
+    };
+
     [SPBuilder buildProject:project options:project.options profile:profile
                      onLine:^(NSString *line, SPLogLevel level) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (!line.length) return;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (!self.console) [self loadViewIfNeeded];
-                self.console.text = [self.console.text stringByAppendingFormat:@"%@\n", line];
-            });
-        });
+        if (!line.length) return;
+        @synchronized (pendingLog) { [pendingLog appendFormat:@"%@\n", line]; }
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if (now - lastFlush < 0.25) return;
+        lastFlush = now;
+        flushLog();
     } onFinish:^(SPJob *job) {
         succeeded = (job.exitCode == 0);
+        flushLog();                       // 收尾：最后一批别丢
         dispatch_semaphore_signal(sem);
     }];
 

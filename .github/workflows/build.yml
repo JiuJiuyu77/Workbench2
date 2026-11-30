@@ -27,6 +27,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        - name: ObjC 静态检查（重复实现 / 字符串比较 / 声明无实现）
+          run: python3 scripts/lint_objc.py
 
       - name: 选择最新 Xcode
         run: |
