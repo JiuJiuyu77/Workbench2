@@ -329,7 +329,11 @@
     if (options.signWithLdid) {
         [lines addObject:@"if command -v ldid >/dev/null 2>&1; then"];
         [lines addObject:@"  say '补签（ldid -S）'"];
-        [lines addObject:@"  find .theos/obj .theos/_ -type f \( -name '*.dylib' -o -path '*/MacOS/*' \) 2>/dev/null | while read f; do ldid -S \"$f\" 2>/dev/null && ok \"sign $f\" || true; done"];
+        // 注意：这里必须是 \\( 与 \\)。写成 \( 时 clang 只报一句
+        // "unknown escape sequence"，然后把反斜杠吃掉 —— 生成的 shell 命令变成
+        // `find ... -type f ( ... )`，sh 直接语法错误，补签一步永远不执行（还被
+        // 2>/dev/null 藏起来），产物里的 dylib 一直没签。
+        [lines addObject:@"  find .theos/obj .theos/_ -type f \\( -name '*.dylib' -o -path '*/MacOS/*' \\) 2>/dev/null | while read f; do ldid -S \"$f\" 2>/dev/null && ok \"sign $f\" || true; done"];
         [lines addObject:@"else"];
         [lines addObject:@"  warn '没有 ldid，跳过补签'"];
         [lines addObject:@"fi"];

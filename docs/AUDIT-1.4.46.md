@@ -1,4 +1,4 @@
-# 代码审查记录 · 1.4.46（Build 351）
+# 代码审查记录 · 1.4.46 / 1.4.47（Build 351 / 352）
 
 范围：`App/` 下 101 个源文件 / 103 个头文件（Plugins 与 Vendor 为第三方代码，不在本轮范围）。
 方法：先读实现再下结论；可疑点用脚本回放验证；修完后跑 `scripts/lint_objc.py`
@@ -13,6 +13,7 @@
 | 3 | `SPSession.m -runShell:` | 临时脚本删除逻辑包在 `onFinish` 包装里 | 调用方在 `runShell` 之后重设 `onFinish` 会覆盖包装，`wb-exec-*.sh` 永久留在 tmp | 新增 `cleanupPaths`，`finishNotifying` 统一删除 |
 | 4 | `TFAIISHHub.m` / `TFAIBuildQueue.m` / `DXRemoteSettings.m` / `Studio.m` | 重复创建 `NSTimer` 前未 `invalidate` | 旧 timer 继续跑：重复刷新、耗电、控制器不释放 | 创建前先 `invalidate` |
 | 5 | `SPJITService.m -sendCommand:error:` | 与 helper 的 socket 无超时，`read()` 永久阻塞 | `_probePending` 不复位 → 本次进程内 JIT 状态再也不刷新；探测队列被占死 | socket 设 3s 收发超时；`write` 处理部分写与 EINTR；超时置失败态 |
+| 6 | `SPBuilder.m` 签名命令 | 字符串里写 `\(` / `\)`，clang 吃掉反斜杠 | 生成的 `find ... ( ... )` 在 sh 里语法错误，补签静默不执行，产物 dylib 未签名 | 改为 `\\(` / `\\)`，并回放验证转义结果 |
 
 ## 二、静态检查新增
 

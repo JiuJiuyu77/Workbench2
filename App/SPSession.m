@@ -492,9 +492,8 @@ static BOOL SPFileLooksLikeScript(NSString *path) {
     @synchronized (self.errBuf) { r.stderrText = [self.errBuf copy]; }
     r.cancelled = self.cancelRequested;
     r.timedOut = self.timedOut;
-    if (!r.launchError && !r.cancelled && code != 0) {
-        r.launchError = nil; // 非零退出不当作启动错误
-    }
+    // 非零退出不当作启动错误：launchError 只在真正起不来时设置，这里不用动它。
+    // （原来的 r.launchError = nil 是空操作，还会触发 nonnull 告警）
     // 被信号杀掉的进程常常一行输出都没有（iOS 对未签名/无执行权限的二进制
     // 直接 SIGKILL），只看到「退出码 137、日志为空」根本没法排查，这里补一句。
     if (code >= 129 && code <= 159) {
