@@ -1,3 +1,18 @@
+## 1.4.43 · Build348
+
+**按真机日志（quickbuild/selfheal）修的三处**
+
+日志实证：`无法启动 sh：No such file or directory`、`缺少 helpers/perl`、`SDK 不完整：iPhoneOS16.5.sdk`。
+
+1. **shell 候选要验证，不只看 +x**：`resolveShell` 以前只要 `isExecutableFileAtPath` 就采用。若候选是 `#!` 脚本（解释器 `/bin/sh` 在沙盒不存在）或解压截断的 0 字节残骸，`posix_spawn` 直接 ENOENT，而报错只有「无法启动 sh」——完全看不出根因。
+   - 新增 `+validateShellCandidate:`：体积 < 4KB 跳过、读前两字节判断 `#!` 跳过；
+   - 候选补 6 个：`theos-root/usr/bin/bash`、`theos-root/bin/bash`、`usr/bin/bash`、`ios-tools/usr/bin/bash`、`ios-tools/bin/bash` 等；
+   - 每个被跳过的候选都写日志，带原因。
+2. **SDK 残缺自动重装**：以前只报「SDK 不完整」；而包内 SDK 就在 `Toolchain.tar.gz` 里，只能整包重装 —— 现在自检命中即触发重装，不用用户自己点。
+3. **脚本 shebang 重写（第 ⑩ 项）**：Theos 的 `bin/*.pl` 常写死 `#!/usr/bin/perl`，沙盒无此路径 → make 调 logos 时 ENOENT。自检找到真实 perl（`theos-root/usr/bin/perl` 等）后，把 `bin/*.pl` 与 `/bin/sh` 系列的 shebang 改写为绝对路径。
+
+版本 1.4.43（348）。
+
 ## 1.4.42 · Build347
 
 1. **失败诊断顺序修正**：规则表里 `sdk` 排第 3，几乎任何带 SDK 的日志都会被它吃掉，后面的 `library not found`、`undefined symbols`、签名、内存不足全部不可达。改成「具体在前、笼统在后」，并补 5 条新规则：`make: command not found`、`permission denied: make`、`chosen sysroot does not exist`、`ldid: command not found`、`no space left on device`，每条都直接指向「设置 → Theos 工具链 → 扳手」。

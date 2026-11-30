@@ -1060,6 +1060,41 @@ static BOOL SPLinkStaysInside(NSString *destination, NSString *target, NSString 
         [repairs addObject:[NSString stringWithFormat:@"SDK 不完整：%@（重新导入）",
                             [brokenSDK componentsJoinedByString:@"、"]]];
 
+    // ⑩ 脚本 shebang：Theos 的 bin/*.pl 常写死 #!/usr/bin/perl，
+    // 沙盒里没有这个路径 → 直接 ENOENT，报错只有一句「cannot execute」。
+    // 找到真实 perl 后把 shebang 改写成它的绝对路径。
+    NSString *perlPath = nil;
+    for (NSString *rel in @[@"theos-root/usr/bin/perl", @"helpers/perl", @"usr/bin/perl", @"ios-tools/usr/bin/perl"]) {
+        NSString *cand = [root stringByAppendingPathComponent:rel];
+        if ([fm isExecutableFileAtPath:cand]) { perlPath = cand; break; }
+    }
+    NSInteger rebased = 0;
+    if (perlPath.length) {
+        NSString *bin = [self.theosPath stringByAppendingPathComponent:@"bin"];
+        for (NSString *f in [fm contentsOfDirectoryAtPath:bin error:NULL] ?: @[]) {
+            if (![[f pathExtension] isEqualToString:@"pl"]) continue;
+            NSString *fp = [bin stringByAppendingPathComponent:f];
+            NSString *txt = [NSString stringWithContentsOfFile:fp encoding:NSUTF8StringEncoding error:NULL];
+            if (![txt hasPrefix:@"#!"]) continue;
+            NSRange nl = [txt rangeOfString:@"\n"];
+            if (nl.location == NSNotFound || nl.location > 200) continue;
+            NSString *first = [txt substringToIndex:nl.location];
+            NSString *afterBash = first;
+            if ([first containsString:@"perl"]) {
+                afterBash = [@"#!" stringByAppendingString:perlPath];
+            } else if ([first containsString:@"/bin/sh"] || [first containsString:@"/bin/bash"]) {
+                afterBash = [@"#!" stringByAppendingString:
+                             ([fm isExecutableFileAtPath:@"/bin/sh"] ? @"/bin/sh" : perlPath)];
+            } else {
+                continue;
+            }
+            if ([afterBash isEqualToString:first]) continue;
+            NSString *newTxt = [afterBash stringByAppendingString:[txt substringFromIndex:nl.location]];
+            if ([newTxt writeToFile:fp atomically:YES encoding:NSUTF8StringEncoding error:NULL]) rebased++;
+        }
+    }
+    if (rebased) [repairs addObject:[NSString stringWithFormat:@"重写脚本 shebang %ld 个", (long)rebased]];
+
     return repairs;
 }
 
@@ -1094,7 +1129,10 @@ static BOOL SPLinkStaysInside(NSString *destination, NSString *target, NSString 
             BOOL ok = [fm isExecutableFileAtPath:[self.baseBinDir stringByAppendingPathComponent:@"make"]]
                    || [fm isExecutableFileAtPath:[self.binDir stringByAppendingPathComponent:@"make"]];
             BOOL hasTheos = [fm fileExistsAtPath:[self.theosPath stringByAppendingPathComponent:@"makefiles/common.mk"]];
-            if (!ok || !hasTheos) {
+            // SDK 残缺只能靠整包重装修（包内 SDK 就在 Toolchain.tar.gz 里）
+            BOOL badSDK = NO;
+            for (NSString *r in repairs) if ([r hasPrefix:@"SDK 不完整"]) { badSDK = YES; break; }
+            if (!ok || !hasTheos || badSDK) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [repairs addObject:@"关键文件缺失 → 重新展开工具链"];
                     [self reinstallWithProgress:progress completion:^(BOOL rok, NSError *err) {

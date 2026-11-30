@@ -489,6 +489,30 @@ static NSDictionary<NSString *, NSString *> *SPSanitizeEnvironment(NSDictionary 
 ///   2. 运行时 usr/bin 下的 bash / sh
 ///   3. /var/jb/bin/sh（越狱）
 ///   4. /bin/sh（最后才试）
++ (BOOL)validateShellCandidate:(NSString *)p {
+    if (!p.length) return NO;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if (![fm isExecutableFileAtPath:p]) return NO;
+    NSDictionary *attr = [fm attributesOfItemAtPath:p error:NULL];
+    long long size = [attr[NSFileSize] longLongValue];
+    if (size < 4096) {
+        SPLog(@"[shell] %@ 体积异常(%lld)，跳过", p, size);
+        return NO;
+    }
+    char magic[2] = {0, 0};
+    NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:p];
+    NSData *head = [fh readDataOfLength:2];
+    [fh closeFile];
+    if (head.length == 2) [head getBytes:magic length:2];
+    if (magic[0] == '#' && magic[1] == '!') {
+        // 脚本：#! 的解释器在沙盒里通常不存在（没有 /bin/sh）→ spawn 直接 ENOENT，
+        // 报错还只说「无法启动 sh」，极难定位。这里直接跳过。
+        SPLog(@"[shell] %@ 是 #! 脚本，沙盒内无法执行，跳过", p);
+        return NO;
+    }
+    return YES;
+}
+
 + (NSString *)resolveShell {
     static NSString *cached;
     static dispatch_once_t once;
@@ -520,6 +544,11 @@ static NSDictionary<NSString *, NSString *> *SPSanitizeEnvironment(NSDictionary 
         [cands addObject:[root stringByAppendingPathComponent:@"bin/bash"]];
         [cands addObject:[root stringByAppendingPathComponent:@"helpers/sh"]];
         [cands addObject:[root stringByAppendingPathComponent:@"usr/bin/sh"]];
+        [cands addObject:[root stringByAppendingPathComponent:@"theos-root/usr/bin/bash"]];
+        [cands addObject:[root stringByAppendingPathComponent:@"theos-root/bin/bash"]];
+        [cands addObject:[root stringByAppendingPathComponent:@"usr/bin/bash"]];
+        [cands addObject:[root stringByAppendingPathComponent:@"ios-tools/usr/bin/bash"]];
+        [cands addObject:[root stringByAppendingPathComponent:@"ios-tools/bin/bash"]];
 
         // 越狱 / 系统兜底
         [cands addObject:@"/var/jb/bin/sh"];
@@ -527,7 +556,7 @@ static NSDictionary<NSString *, NSString *> *SPSanitizeEnvironment(NSDictionary 
         [cands addObject:@"/usr/bin/sh"];
 
         for (NSString *c in cands) {
-            if ([fm isExecutableFileAtPath:c]) { cached = c; break; }
+            if ([SPSession validateShellCandidate:c]) { cached = c; break; }
         }
         // 找不到任何包内 shell 时不要把这个兜底值缓存下来：
         // 曾经出现过首次调用发生在工具链还没落盘时，于是 /bin/sh 被永久缓存，
