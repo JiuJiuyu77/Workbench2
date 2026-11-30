@@ -849,8 +849,7 @@ static BOOL SPMachOMagic(NSString *path) {
             self.lastShellError = nil;
             return YES;
         }
-        NSString *line = [out componentsSeparatedByString:@"
-"].firstObject ?: @"";
+        NSString *line = [out componentsSeparatedByString:@"\n"].firstObject ?: @"";
         NSString *one = [NSString stringWithFormat:@"%@ rc=%d", sh.lastPathComponent, rc];
         if (line.length) one = [one stringByAppendingFormat:@"（%@）", line];
         [errors addObject:one];
