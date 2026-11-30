@@ -6,6 +6,8 @@
 #import "SPCompat.h"
 #import "SPToolchainInstaller.h"
 #import "SDKResources.h"
+#import <fcntl.h>
+#import <unistd.h>
 
 static NSString *const kDefaultsHomeRoot = @"Workbench.homeRoot";
 static NSString *const kDefaultsReinRoot = @"Workbench.reinRoot";
@@ -694,8 +696,29 @@ static NSString *const kMarks[] = {@"✓", @"✗"};
     return p;
 }
 
+/// 文件是否是 `#!` 脚本（不是可执行 Mach-O）。
+/// iOS 沙盒里没有 /bin/bash，脚本型工具 exec 一定失败，不能放进 PATH。
+static BOOL SPPathLooksLikeScript(NSString *path) {
+    int fd = open(path.fileSystemRepresentation, O_RDONLY);
+    if (fd < 0) return NO;
+    char magic[2] = {0, 0};
+    ssize_t n = read(fd, magic, 2);
+    close(fd);
+    return n == 2 && magic[0] == '#' && magic[1] == '!';
+}
+
 - (NSString *)pathPrefixForProfile:(SPToolchainProfile *)profile {
     NSMutableArray *dirs = [NSMutableArray array];
+    // **lld 链接器排最前**：theos-root 里的 Apple ld64-951.9 对 clang 23 的产物太旧，
+    // 会报未知参数/无法解析的目标文件。bin-lld/ld64 现在编成 Mach-O（转交 ld64.lld）。
+    // 旧包里它是 `#!/bin/bash` 脚本 —— 那种情况不能放进 PATH，否则链接直接 ENOENT。
+    NSString *binLld = [[SPToolchainInstaller shared].installRoot stringByAppendingPathComponent:@"bin-lld"];
+    NSString *binLldLd = [binLld stringByAppendingPathComponent:@"ld64"];
+    if (binLldLd.length
+        && [[NSFileManager defaultManager] isExecutableFileAtPath:binLldLd]
+        && !SPPathLooksLikeScript(binLldLd)) {
+        [dirs addObject:binLld];
+    }
     if (profile.darwinBinDir.length) [dirs addObject:profile.darwinBinDir];
     if (profile.theosPath.length) [dirs addObject:[profile.theosPath stringByAppendingPathComponent:@"bin"]];
     // 真机上的系统目录优先于 xbin

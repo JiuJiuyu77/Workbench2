@@ -20,13 +20,19 @@ iOS 沙盒里没有 `/bin/bash`，内核 exec 直接失败 —— 表现为链�
 于是 `clang` 变成不可执行的脚本 —— 第一个编译单元就失败。
 新包不再生成 bin-ccache（ccache 本体仍随包提供），构建脚本也忽略残留目录。
 
-### 3. `make` 的默认 SHELL 是 /bin/sh
+### 3. 链接器没被真正用上（PATH 顺序）
+
+`pathPrefixForProfile` 把 `theos-root/usr/bin` 排在 `bin-lld` 前面，而
+theos-root 里的 Apple `ld64-951.9` 对 clang 23 的产物太旧。现在 `bin-lld`
+（Mach-O shim → `ld64.lld` 21）排最前；旧包里如果还是 `#!` 脚本则自动跳过、不放进 PATH。
+
+### 4. `make` 的默认 SHELL 是 /bin/sh
 
 GNU make 忽略环境变量里的 SHELL，必须用命令行变量指定。iOS 不保证
 `/bin/sh` 存在，现在统一传 `make SHELL=<工具链 helpers/bash>`（回退
 `theos-root/usr/bin/bash` → `/bin/sh`）。
 
-### 4. 构建自检（工具链页新入口）
+### 5. 构建自检（工具链页新入口）
 
 一次跑完「探测 + 真实编译」，不用再猜：
 
