@@ -94,7 +94,10 @@ static NSString *WBCheckScript(void) {
                 "  echo \"logos exit=$?\"; "
                 "else echo 'THEOS 为空，跳过'; fi"];
     [l addObject:@"echo '------- 真实构建：make clean package FINALPACKAGE=1 -------'"];
-    [l addObject:@"make clean package FINALPACKAGE=1 2>&1 | tail -60"];
+    // GNU make 忽略环境变量 SHELL，必须用命令行变量指定；iOS 默认 /bin/sh 不保证存在。
+    [l addObject:@"WB_SH=\"$SPARK_TC/helpers/bash\"; [ -x \"$WB_SH\" ] || WB_SH=\"$SPARK_TC/theos-root/usr/bin/bash\"; [ -x \"$WB_SH\" ] || WB_SH=/bin/sh"];
+    [l addObject:@"echo \"make SHELL=$WB_SH\""];
+    [l addObject:@"make SHELL=\"$WB_SH\" clean package FINALPACKAGE=1 2>&1 | tail -60"];
     [l addObject:@"rc=${PIPESTATUS[0]}"];
     [l addObject:@"echo \"MAKE_EXIT=$rc\""];
     [l addObject:@"echo '------- 产物 -------'"];

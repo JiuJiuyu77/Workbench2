@@ -26,18 +26,11 @@ CCBIN="$(find /tmp/ccache -name ccache -type f | head -1)"
 cp "$CCBIN" "$TC/ccache"
 chmod +x "$TC/ccache"
 
-# ccache 包装器：Theos 直接调 clang 时命中缓存
-mkdir -p "$TC/bin-ccache"
-for name in clang clang++ cc c++; do
-  if [ -x "$TC/swift-toolchain/usr/bin/$name" ]; then
-    real="swift-toolchain/usr/bin/$name"
-  else
-    real="theos-root/usr/bin/clang"
-  fi
-  printf '#!/bin/sh\nTC=$(cd "$(dirname "$0")/.." && pwd)\nexec "$TC/ccache" "$TC/%s" "$@"\n' "$real" > "$TC/bin-ccache/$name"
-  chmod +x "$TC/bin-ccache/$name"
-done
-"$TC/bin-ccache/clang" --version 2>&1 | head -2 || true
+# **不再生成 ccache 包装**：它原本是 `#!/bin/sh` 脚本，iOS 沙盒里没有可用的
+# shell（/bin/sh 不保证存在），而构建脚本只要看到 bin-ccache/clang 就会把它
+# 放到 PATH 最前 —— 结果 clang 直接 ENOENT，第一个编译单元就失败。
+# ccache 本体仍随包提供（$TC/ccache），需要时手动指定 CC 即可。
+rm -rf "$TC/bin-ccache"
 
 # ---------------------------------------------------------------------------
 # dylix（CodexApp-Runtime）按需组件：内嵌进来，运行时不再下载
@@ -78,22 +71,18 @@ fi
 
 if [ -x "$TC/swift-toolchain/usr/bin/ld64.lld" ]; then
   mkdir -p "$TC/bin-lld"
-  for name in ld ld64; do
-    cat > "$TC/bin-lld/$name" <<'SHIM'
-#!/bin/bash
-# 过滤 Apple ld64 专有参数后转交 ld64.lld（LLVM 21）
-out=()
-for a in "$@"; do
-  case "$a" in
-    -adhoc_codesign) continue ;;
-    -Wl,-adhoc_codesign) continue ;;
-  esac
-  out+=("$a")
-done
-exec "$(cd "$(dirname "$0")/.." && pwd)/swift-toolchain/usr/bin/ld64.lld" "${out[@]}"
-SHIM
-    chmod +x "$TC/bin-lld/$name"
-  done
+  # **必须编成 Mach-O**：iOS 没有 /bin/bash，脚本形式的 shim 根本 exec 不了，
+  # clang 一调 ld64 就 ENOENT —— 这就是「链接阶段必挂 / cannot execute」的来源。
+  SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+  if xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -O2 \
+        "$SCRIPT_DIR/ld64_shim.c" -o "$TC/bin-lld/ld64" 2>/tmp/ld64shim.err; then
+    cp "$TC/bin-lld/ld64" "$TC/bin-lld/ld"
+    chmod +x "$TC/bin-lld/ld" "$TC/bin-lld/ld64"
+    echo "  ld64 shim: Mach-O ($(file -b "$TC/bin-lld/ld64" | cut -c1-40))"
+  else
+    echo "  warn: 编不出 Mach-O shim（设备上 ld64 可能不能执行）"
+    tail -5 /tmp/ld64shim.err || true
+  fi
   echo "  ld64.lld: $("$TC/swift-toolchain/usr/bin/ld64.lld" --version 2>&1 | head -1)"
 fi
 

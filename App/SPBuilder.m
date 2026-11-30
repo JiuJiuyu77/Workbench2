@@ -83,6 +83,13 @@
                       "\"$SPARK_TC/bin-lld\" \"$SPARK_TC/bin\" \"$SPARK_TC/helpers\" "
                       "\"$SPARK_TC/swift-toolchain/usr/bin\" \"$SPARK_TC/ios-tools/usr/bin\" "
                       "\"$SPARK_TC/theos-full/bin\"; do "
+                      "if [ \"$d\" = \"$SPARK_TC/bin-lld\" ]; then "
+                      // 旧包里的 ld64 是 #! 脚本：iOS 没有 /bin/bash，exec 会 ENOENT。
+                      // 这种包绝不能把它放进 PATH（否则链接阶段必挂），退回 theos-root 的 ld64。
+                      "  if head -c 2 \"$d/ld64\" 2>/dev/null | grep -q '#!'; then "
+                      "    warn 'bin-lld/ld64 是脚本（设备上不能执行），已跳过；请更新安装包'; continue; "
+                      "  fi; "
+                      "fi; "
                       "[ -d \"$d\" ] && export PATH=\"$d:$PATH\"; done"];
         // App 自带的命令行工具（spark-logos 等）
         [lines addObject:@"[ -d \"$SPARK_BIN\" ] && export PATH=\"$SPARK_BIN:$PATH\""];
@@ -204,7 +211,9 @@
     }
 
     // ccache：存在包装器就放 PATH 最前（Theos 直接调 clang 时会命中缓存）
-    [lines addObject:@"if [ -x \"$SPARK_TC/bin-ccache/clang\" ] && [ -x \"$SPARK_TC/ccache\" ]; then export PATH=\"$SPARK_TC/bin-ccache:$PATH\"; export CCACHE_DIR=\"$HOME/Library/Caches/Workbench/ccache\"; ok 'ccache 已启用'; fi"];
+    // ccache 包装器是 shell 脚本，设备上不能执行 —— 新包里已不再生成；
+    // 旧包残留的 bin-ccache 一律忽略，避免 clang 被替换成不可执行的脚本。
+    [lines addObject:@"[ -d \"$SPARK_TC/bin-ccache\" ] && warn '忽略 bin-ccache（脚本包装在设备上不可执行）' || true"];
 
     // 默认编译器就用 Arkari LLVM 23 的 clang（不传 -irobf 时与上游 clang 23 等价）；
     // 开启混淆时同一个二进制再追加 pass 参数。
@@ -293,7 +302,12 @@
     NSArray *args = [options makeArguments];
     NSMutableArray *quoted = [NSMutableArray array];
     for (NSString *a in args) [quoted addObject:[SPUtil shellQuote:a]];
-    NSString *makeCmd = [@"make " stringByAppendingString:[quoted componentsJoinedByString:@" "]];
+    // GNU make 不看环境变量 SHELL，必须作为**命令行变量**传进去。
+    // iOS 沙盒里默认的 /bin/sh 并不保证存在，不指定就是
+    // 「make: /bin/sh: No such file or directory」——每条编译命令都失败。
+    [lines addObject:@"WB_SH=\"$SPARK_TC/helpers/bash\"; [ -x \"$WB_SH\" ] || WB_SH=\"$SPARK_TC/theos-root/usr/bin/bash\"; [ -x \"$WB_SH\" ] || WB_SH=/bin/sh"];
+    NSString *makeCmd = [NSString stringWithFormat:@"make SHELL=\"$WB_SH\" %@",
+                         [quoted componentsJoinedByString:@" "]];
 
     // Rein 经验：真 root 下 Theos 的 fakeroot 是空壳，可显式关掉
     [lines addObject:@""];

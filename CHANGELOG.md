@@ -1,24 +1,47 @@
-## 1.4.54 · Build359
+## 1.4.55 · Build360
 
-**构建自检：一次跑完「探测 + 真实编译」，不用再猜是哪一步断了**
+**两个「脚本型工具」是构建起不来的真凶 + 构建自检**
 
-之前几轮都是按日志猜。现在工具链页多了一行「构建自检」（状态卡下面、关键文件列表末尾）：
+### 1. `bin-lld/ld64` 是 `#!/bin/bash` 脚本 —— iOS 没有 /bin/bash
 
-1. **进程内探测（不经过 shell）**：用 `posix_spawn` 逐个执行
-   `helpers/bash`、`make`、`clang`、`ld64`、`ldid`、`perl`、`dpkg-deb`、`swiftc`，
-   记录每个二进制的 **rc / 是否存在 / 输出首行**。
-   即使 shell 根本起不来，这一节也能直接给出 errno（例如 `rc=85 Bad executable`）。
-2. **真实构建**：在 `Documents/Workbench/buildcheck` 生成一个最小 Theos 插件
-   （`control` + `Makefile` + `Tweak.xm`），用与正常构建完全相同的环境跑
-   `make clean package FINALPACKAGE=1`，输出尾部 60 行与退出码。
-3. **报告**：自动判断最可能的根因（Bad executable / command not found / SYSROOT /
-   cannot execute …），写入 `Documents/Workbench/buildcheck.log`，
-   弹窗里可直接「复制报告」。
+clang 链接 dylib 时会调 `ld64`（PATH 里的 `BundledToolchain/bin-lld/ld64`），
+而它此前是 CI 里用 heredoc 生成的 **shell 脚本**，首行 `#!/bin/bash`。
+iOS 沙盒里没有 `/bin/bash`，内核 exec 直接失败 —— 表现为链接阶段
+「cannot execute / No such file or directory」，所有工程都过不去。
 
-顺带修：构建脚本把 `LC_ALL` 设成设备上并不存在的 `en_US.UTF-8`，导致每次起
-bash / make 都往 stderr 打 setlocale 警告、真错误被淹没 —— 改为 `C`。
+现在改为 **编译成 arm64 Mach-O**：`scripts/ld64_shim.c`，CI 用
+`xcrun --sdk iphoneos clang -arch arm64` 编出 `bin-lld/{ld,ld64}`，
+运行时 execv 转交 `swift-toolchain/usr/bin/ld64.lld`，只过滤 `-adhoc_codesign`。
+构建脚本也加了保护：如果某个旧包里的 `bin-lld/ld64` 仍是 `#!` 脚本，就不再放进 PATH。
 
-版本 1.4.54（359）。
+### 2. `bin-ccache/clang` 也是 `#!/bin/sh` 脚本
+
+构建脚本看到 `bin-ccache/clang` 存在就把整个目录放到 PATH **最前**，
+于是 `clang` 变成不可执行的脚本 —— 第一个编译单元就失败。
+新包不再生成 bin-ccache（ccache 本体仍随包提供），构建脚本也忽略残留目录。
+
+### 3. `make` 的默认 SHELL 是 /bin/sh
+
+GNU make 忽略环境变量里的 SHELL，必须用命令行变量指定。iOS 不保证
+`/bin/sh` 存在，现在统一传 `make SHELL=<工具链 helpers/bash>`（回退
+`theos-root/usr/bin/bash` → `/bin/sh`）。
+
+### 4. 构建自检（工具链页新入口）
+
+一次跑完「探测 + 真实编译」，不用再猜：
+
+1. **进程内探测（不经过 shell）**：`posix_spawn` 逐个执行
+   `bash / make / clang / ld64 / ldid / perl / dpkg-deb / swiftc`，
+   记录 rc、是否存在、输出首行 —— shell 起不来也能看到 errno。
+2. **真实构建**：在 `Documents/Workbench/buildcheck` 生成最小 Theos 插件，
+   用与正常构建相同的环境跑 `make SHELL=… clean package FINALPACKAGE=1`。
+3. **报告**：自动判断最可能根因，写 `Documents/Workbench/buildcheck.log`，
+   弹窗可「复制报告」。
+
+顺带：构建脚本不再设 `LC_ALL=en_US.UTF-8`（设备上没有该 locale，
+每次起 bash 都会打 setlocale 警告，真错误被淹没）。
+
+版本 1.4.55（360）。
 
 ## 1.4.53 · Build358
 
