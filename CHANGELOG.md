@@ -11,9 +11,11 @@ Theos 的 `bin/logos.pl`、`dm.pl` 等脚本 shebang 常见 `#!/usr/bin/perl`，
 1. **`writableTheosPath` 不再把 `bin` 做成软链**：改成真实目录，
    脚本（`#!` 开头且 < 2 MB）复制一份到 `Documents/Workbench/Toolchain/theos-runtime/bin`，
    其余文件仍是软链（不占空间）。复制出来的脚本可写，shebang 才能改。
-2. **自检 ⑩** 改为写入 $THEOS/bin 的这份副本，并且判定改成「看 shebang」而不是
-   「看 .pl 扩展名」（`logos`、`dm` 这类没扩展名的脚本同样处理）；
-   先做体积/魔数检查，避免把几十 MB 的二进制当字符串读。
+2. **shebang 在镜像时立刻改写**：复制脚本后马上把 `#!/usr/bin/perl` 换成工具链里
+   perl 的绝对路径（保留 `-w` 之类参数），不依赖自检是否被触发 ——
+   升级安装时工具链指纹没变，自检不会自动跑。
+   自检 ⑩ 保留为兜底，判定改成「看 shebang」而不是「看 .pl 扩展名」
+   （`logos`、`dm` 这类没扩展名的脚本同样处理），先做体积/魔数检查。
 3. **覆盖层重建**：包路径变化（重装 App）后，旧覆盖层里的失效软链与旧脚本副本
    会一起清掉（`sdks/` 保留，里面可能是用户下载的 SDK）。
 

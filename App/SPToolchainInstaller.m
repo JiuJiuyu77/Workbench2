@@ -123,14 +123,6 @@ static NSString *const kInstalledVersionKey = @"Workbench.toolchainVersion";
     return root;
 }
 
-/// 可写的 $THEOS 视图（Documents/Workbench/Toolchain/theos）。
-///
-/// 包内 theos-full 是只读的，而 Theos 构建要往 `$THEOS/sdks` 复制/写入 SDK，
-/// 直接指向包内目录会报「没有权限」。这里用「子项符号链接 + 真实 sdks 目录」
-/// 拼一个可写视图：makefiles / bin / include / lib 仍指向包内（只读即可），
-/// 只有 sdks 是真目录，下载的 SDK 直接落在这里。
-///
-/// App 重装后包路径的 UUID 会变，旧链接会失效 —— 检测到 marker 不存在就重建。
 /// 文件是否像「文本脚本」（以 #! 开头、体积很小）。
 /// 只用来决定 theos-full/bin 里的东西是复制（可改 shebang）还是软链。
 static BOOL SPLooksLikeScript(NSString *path) {
@@ -145,11 +137,43 @@ static BOOL SPLooksLikeScript(NSString *path) {
     return n == 2 && magic[0] == '#' && magic[1] == '!';
 }
 
-/// 把 Theos 的 bin 目录「镜像」到可写层：
-///   · 脚本（logos.pl / dm.pl …）复制一份 —— 它们的 shebang 常常写死
-///     `#!/usr/bin/perl`，沙盒里没有这个路径，必须改写成本机 perl 的绝对路径；
-///     包内是只读的，只能改这份副本；
-///   · 其余文件仍然软链到包内，不占空间。
+/// 把脚本首行的解释器改成 perlPath（只处理 perl / sh 两种 shebang）。
+/// 返回 YES 表示真的改了。
+static BOOL SPFixScriptShebang(NSString *path, NSString *perlPath) {
+    if (!perlPath.length) return NO;
+    NSString *txt = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
+    if (!txt.length || ![txt hasPrefix:@"#!"]) return NO;
+    NSRange nl = [txt rangeOfString:@"\n"];
+    if (nl.location == NSNotFound || nl.location > 200) return NO;
+    NSString *first = [txt substringToIndex:nl.location];
+    if ([first containsString:perlPath]) return NO;     // 已经是目标解释器
+    // 解释器后面的参数（`-w`、`-Ilib` 之类）要保留
+    NSString *afterHash = [first substringFromIndex:2];
+    NSRange spaceRange = [afterHash rangeOfString:@" "];
+    NSString *args = spaceRange.location == NSNotFound ? @"" : [afterHash substringFromIndex:spaceRange.location];
+    NSString *replacement = nil;
+    if ([afterHash containsString:@"perl"]) {
+        replacement = [[@"#!" stringByAppendingString:perlPath] stringByAppendingString:args];
+    } else if ([afterHash containsString:@"/bin/sh"] || [afterHash containsString:@"/bin/bash"]) {
+        BOOL hasSh = [NSFileManager.defaultManager isExecutableFileAtPath:@"/bin/sh"];
+        replacement = [[@"#!" stringByAppendingString:(hasSh ? @"/bin/sh" : perlPath)] stringByAppendingString:args];
+    }
+    if (!replacement.length || [replacement isEqualToString:first]) return NO;
+    NSString *updated = [replacement stringByAppendingString:[txt substringFromIndex:nl.location]];
+    return [updated writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+}
+
+/// 工具链里真实可执行的 perl（用于改写脚本 shebang）。
+- (NSString *)realPerlPath {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    for (NSString *rel in @[@"theos-root/usr/bin/perl", @"ios-tools/usr/bin/perl",
+                            @"usr/bin/perl", @"helpers/perl"]) {
+        NSString *p = [self.installRoot stringByAppendingPathComponent:rel];
+        if ([fm isExecutableFileAtPath:p]) return p;
+    }
+    return nil;
+}
+
 - (NSString *)theosBinSource {
     NSFileManager *fm = NSFileManager.defaultManager;
     for (NSString *rel in @[@"theos-full/bin", @"theos/bin", @"theos-root/theos/bin"]) {
@@ -159,6 +183,11 @@ static BOOL SPLooksLikeScript(NSString *path) {
     return nil;
 }
 
+/// 把 Theos 的 bin 目录「镜像」到可写层：
+///   · 脚本（logos.pl / dm.pl …）复制一份 —— 它们的 shebang 常常写死
+///     `#!/usr/bin/perl`，沙盒里没有这个路径，必须改写成本机 perl 的绝对路径；
+///     包内是只读的，只能改这份副本；
+///   · 其余文件仍然软链到包内，不占空间。
 - (void)mirrorTheosBin:(NSString *)dst from:(NSString *)src {
     if (!src.length) return;
     NSFileManager *fm = NSFileManager.defaultManager;
@@ -170,15 +199,21 @@ static BOOL SPLooksLikeScript(NSString *path) {
         exists = NO;
     }
     if (!exists) [fm createDirectoryAtPath:dst withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSString *perl = [self realPerlPath];
     for (NSString *name in [fm contentsOfDirectoryAtPath:src error:NULL] ?: @[]) {
         NSString *from = [src stringByAppendingPathComponent:name];
         NSString *to = [dst stringByAppendingPathComponent:name];
-        if ([fm fileExistsAtPath:to]) continue;
-        // 软链也算「存在」对 fileExists 而言会跟随目标；这里再判一次链接
         if ([fm destinationOfSymbolicLinkAtPath:to error:NULL].length) continue;
+        if ([fm fileExistsAtPath:to]) {
+            // 之前版本复制过来的脚本：shebang 可能还指着 /usr/bin/perl，补改一次。
+            if (SPLooksLikeScript(to)) SPFixScriptShebang(to, perl);
+            continue;
+        }
         if (SPLooksLikeScript(from)) {
             if ([fm copyItemAtPath:from toPath:to error:NULL]) {
                 [fm setAttributes:@{NSFilePosixPermissions: @(0755)} ofItemAtPath:to error:NULL];
+                // 复制完立刻改 shebang：不依赖自检是否被触发（升级后自检不一定跑）。
+                SPFixScriptShebang(to, perl);
             }
         } else {
             [fm createSymbolicLinkAtPath:to withDestinationPath:from error:NULL];
@@ -186,6 +221,15 @@ static BOOL SPLooksLikeScript(NSString *path) {
     }
 }
 
+/// 可写的 $THEOS 视图（Documents/Workbench/Toolchain/theos-runtime）。
+///
+/// 包内 theos-full 是只读的，而 Theos 构建要往 `$THEOS/sdks` 写 SDK，
+/// bin 里的 perl 脚本还要改 shebang。这里用「软链 + 一个真实 bin + 一个真实 sdks」
+/// 拼出可写视图：makefiles / include / lib 等仍软链到包内，
+/// bin 里脚本是副本（可改 shebang）、其余软链，sdks 是真目录（下载的 SDK 落这里）。
+///
+/// App 重装后包路径的 UUID 会变，旧链接会失效 —— 检测到 marker 不存在就重建；
+/// 重建时保留 `sdks/`（可能包含用户下载的 SDK）。
 - (NSString *)writableTheosPath {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *overlay = [self.writableRoot stringByAppendingPathComponent:@"theos-runtime"];
@@ -1721,40 +1765,18 @@ static BOOL SPMachOMagic(NSString *path) {
 
     // ⑩ 脚本 shebang：Theos 的 bin/*.pl 常写死 #!/usr/bin/perl，
     // 沙盒里没有这个路径 → 直接 ENOENT，报错只有一句「cannot execute」。
-    // 找到真实 perl 后把 shebang 改写成它的绝对路径。
-    NSString *perlPath = nil;
-    for (NSString *rel in @[@"theos-root/usr/bin/perl", @"helpers/perl", @"usr/bin/perl", @"ios-tools/usr/bin/perl"]) {
-        NSString *cand = [root stringByAppendingPathComponent:rel];
-        if ([fm isExecutableFileAtPath:cand]) { perlPath = cand; break; }
-    }
-    NSInteger rebased = 0;
-    // shebang 改的是 $THEOS/bin 里的**脚本副本**（mirrorTheosBin 复制到可写层），
-    // 所以包内只读并不影响这里；只有覆盖层没建起来（$THEOS 直接指向 bundle）才跳过。
+    // 改的是 $THEOS/bin 里的**副本**（mirrorTheosBin 复制到可写层），
+    // 所以包内只读不影响；只有覆盖层没建起来时才跳过。
     NSString *theosBinPath = [[self theosPath] stringByAppendingPathComponent:@"bin"];
+    NSString *perlPath = [self realPerlPath];
+    NSInteger rebased = 0;
     if (perlPath.length && theosBinPath.length && !SPIsInAppBundle(theosBinPath)) {
-        NSString *bin = theosBinPath;
-        for (NSString *f in [fm contentsOfDirectoryAtPath:bin error:NULL] ?: @[]) {
-            NSString *fp = [bin stringByAppendingPathComponent:f];
+        for (NSString *f in [fm contentsOfDirectoryAtPath:theosBinPath error:NULL] ?: @[]) {
+            NSString *fp = [theosBinPath stringByAppendingPathComponent:f];
             // 用 shebang 判定而不是扩展名：有些脚本叫 `logos`、`dm`（没有 .pl）。
             // 先做体积/魔数判断，避免把几十 MB 的二进制当字符串读进内存。
             if (!SPLooksLikeScript(fp)) continue;
-            NSString *txt = [NSString stringWithContentsOfFile:fp encoding:NSUTF8StringEncoding error:NULL];
-            if (![txt hasPrefix:@"#!"]) continue;
-            NSRange nl = [txt rangeOfString:@"\n"];
-            if (nl.location == NSNotFound || nl.location > 200) continue;
-            NSString *first = [txt substringToIndex:nl.location];
-            NSString *afterBash = first;
-            if ([first containsString:@"perl"]) {
-                afterBash = [@"#!" stringByAppendingString:perlPath];
-            } else if ([first containsString:@"/bin/sh"] || [first containsString:@"/bin/bash"]) {
-                afterBash = [@"#!" stringByAppendingString:
-                             ([fm isExecutableFileAtPath:@"/bin/sh"] ? @"/bin/sh" : perlPath)];
-            } else {
-                continue;
-            }
-            if ([afterBash isEqualToString:first]) continue;
-            NSString *newTxt = [afterBash stringByAppendingString:[txt substringFromIndex:nl.location]];
-            if ([newTxt writeToFile:fp atomically:YES encoding:NSUTF8StringEncoding error:NULL]) rebased++;
+            if (SPFixScriptShebang(fp, perlPath)) rebased++;
         }
     }
     if (rebased) [repairs addObject:[NSString stringWithFormat:@"重写脚本 shebang %ld 个", (long)rebased]];
