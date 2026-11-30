@@ -928,6 +928,26 @@ static BOOL SPMachOMagic(NSString *path) {
     return ok;
 }
 
+- (NSDictionary *)probeExecutable:(NSString *)path
+                        arguments:(NSArray<NSString *> *)args
+                          timeout:(NSTimeInterval)timeout {
+    NSMutableDictionary *d = [NSMutableDictionary dictionary];
+    d[@"path"] = path ?: @"";
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if (!path.length || ![fm fileExistsAtPath:path]) {
+        d[@"rc"] = @(-2);
+        d[@"exec"] = @NO;
+        d[@"output"] = @"文件不存在";
+        return d;
+    }
+    d[@"exec"] = @([fm isExecutableFileAtPath:path]);
+    NSString *out = nil;
+    int rc = SPSpawnWait(path, args ?: @[], timeout > 0 ? timeout : 10, &out);
+    d[@"rc"] = @(rc);
+    d[@"output"] = out ?: @"";
+    return d;
+}
+
 - (NSArray<NSString *> *)machOFilesUnderPath:(NSString *)dir depth:(NSInteger)depth {
     NSMutableArray<NSString *> *out = [NSMutableArray array];
     if (depth > 8 || out.count > 5000) return out;

@@ -88,6 +88,13 @@ typedef void (^SPSelfHealCompletion)(BOOL ok, NSArray<NSString *> *repairs, NSEr
 /// 给任意目录（递归）下的 Mach-O 补签，组件下载后用。返回成功数量，-1 = ldid 不可用。
 - (NSInteger)resignMachOsUnderPath:(NSString *)dir progress:(nullable SPInstallProgress)progress;
 
+/// 直接 posix_spawn 执行一个工具链二进制（**不经过 shell**），用于构建自检。
+/// 返回 @{@"path":…, @"rc":…, @"exec":…, @"output":…}。
+/// 即使 shell 起不来，这个也能如实报出 errno（rc = -1 时看 output）。
+- (NSDictionary *)probeExecutable:(NSString *)path
+                        arguments:(nullable NSArray<NSString *> *)args
+                          timeout:(NSTimeInterval)timeout;
+
 /// 真跑一次 shell（bash -c），确认工具链里的二进制能执行。
 - (BOOL)shellRunsAtRoot:(NSString *)root;
 

@@ -9,6 +9,7 @@
 #import "SPCompat.h"
 #import "SPSession.h"
 #import "GlassSupport.h"
+#import "WBBuildCheck.h"
 
 @interface WBTheosToolsListController : UITableViewController
 @property (nonatomic, strong) NSArray<SPComponentInfo *> *items;
@@ -39,6 +40,8 @@
 - (BOOL)toolchainIsStale;
 - (void)confirmLegacyCleanup;
 - (unsigned long long)legacyBytes;
+- (NSInteger)buildCheckRow;
+- (void)runBuildCheck;
 @end
 
 
@@ -393,8 +396,13 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
     return [self.diagnostics[@"legacyBytes"] unsignedLongLongValue];
 }
 
+/// section 0 里「构建自检」永远在最后一行。
+- (NSInteger)buildCheckRow {
+    return (NSInteger)[self.diagnostics[@"tools"] count] + ([self legacyBytes] ? 1 : 0);
+}
+
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) return [self.diagnostics[@"tools"] count] + ([self legacyBytes] ? 1 : 0);
+    if (section == 0) return [self buildCheckRow] + 1;
     if (section == 1) return self.items.count;
     return WBInstalledVersions().count;
 }
@@ -442,6 +450,15 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
 
 - (UITableViewCell *)toolCell:(UITableViewCell *)cell row:(NSInteger)row {
     NSArray *tools = self.diagnostics[@"tools"];
+    if (row == [self buildCheckRow]) {
+        cell.textLabel.text = @"构建自检";
+        cell.textLabel.textColor = UIColor.labelColor;
+        cell.detailTextLabel.text = @"生成最小 Theos 插件并真的编译一次；结果写 buildcheck.log";
+        cell.imageView.image = [UIImage systemImageNamed:@"wrench.and.screwdriver"];
+        cell.imageView.tintColor = UIColor.systemBlueColor;
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        return cell;
+    }
     if ([self legacyBytes] && row == (NSInteger)tools.count) {
         // 包内已经是目录，Documents 里那份旧解包副本完全没用了，白占一两个 G。
         cell.textLabel.text = @"清理旧解包副本";
@@ -517,6 +534,10 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
     if (self.busy) return;
     if (indexPath.section == 0) {
         NSArray *tools = self.diagnostics[@"tools"];
+        if (indexPath.row == [self buildCheckRow]) {
+            [self runBuildCheck];
+            return;
+        }
         if ([self legacyBytes] && indexPath.row == (NSInteger)tools.count) {
             [self confirmLegacyCleanup];
             return;
@@ -602,6 +623,29 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
             [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
             [self presentViewController:a animated:YES completion:nil];
         });
+    });
+}
+
+- (void)runBuildCheck {
+    if (self.busy) return;
+    [self setBusy:YES progress:0.1 status:@"构建自检：生成最小工程…"];
+    WBBuildCheckRun(^(NSString *status) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self setBusy:YES progress:0.4 status:status];
+        });
+    }, ^(BOOL ok, NSString *report) {
+        [self setBusy:NO progress:0 status:nil];
+        [self reload];
+        // 结论在前，弹窗里只放前 700 字，完整报告可复制 / 在文件里。
+        NSString *head = report.length > 700 ? [[report substringToIndex:700] stringByAppendingString:@"\n…"] : report;
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:(ok ? @"构建自检通过" : @"构建自检失败")
+                                                                  message:head
+                                                           preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:@"复制报告" style:UIAlertActionStyleDefault handler:^(UIAlertAction *act) {
+            UIPasteboard.generalPasteboard.string = report;
+        }]];
+        [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:a animated:YES completion:nil];
     });
 }
 

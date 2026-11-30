@@ -27,7 +27,9 @@
 
     [lines addObject:@"# Workbench 生成脚本 —— 可整段复制到终端里单独运行"];
     [lines addObject:@"set -o pipefail 2>/dev/null || true"];
-    [lines addObject:@"export LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8"];
+    // 设备上没有 en_US.UTF-8：设了以后每次起 bash/make 都会往 stderr 打
+    // 「setlocale: LC_ALL: cannot change locale」，真正的错误会被淹没。用 C。
+    [lines addObject:@"export LC_ALL=C LANG=C"];
     [lines addObject:@"__rb_begin=$(date +%s)"];
     [lines addObject:@"say() { printf '\\033[1;36m==> %s\\033[0m\\n' \"$1\"; }"];
     [lines addObject:@"ok()  { printf '\\033[1;32m[ok] %s\\033[0m\\n' \"$1\"; }"];
@@ -310,7 +312,7 @@
     [lines addObject:@"memwatch & MEMPID=$!"];
     [lines addObject:@"say '开始编译'"];
     [lines addObject:[NSString stringWithFormat:@"echo '+ %@'", makeCmd]];
-    [lines addObject:@"__rb_start=$(date +%s)"];
+    // 计时统一用 __rb_begin（脚本开头已设置），这里不再定义重复变量
     // make 之后**必须立刻判退出码**。
     // 之前这里是裸跑 make，失败后脚本继续往下走：
     //   ① 补签用 .theos/obj 里的旧产物

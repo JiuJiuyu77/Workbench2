@@ -1,3 +1,25 @@
+## 1.4.54 · Build359
+
+**构建自检：一次跑完「探测 + 真实编译」，不用再猜是哪一步断了**
+
+之前几轮都是按日志猜。现在工具链页多了一行「构建自检」（状态卡下面、关键文件列表末尾）：
+
+1. **进程内探测（不经过 shell）**：用 `posix_spawn` 逐个执行
+   `helpers/bash`、`make`、`clang`、`ld64`、`ldid`、`perl`、`dpkg-deb`、`swiftc`，
+   记录每个二进制的 **rc / 是否存在 / 输出首行**。
+   即使 shell 根本起不来，这一节也能直接给出 errno（例如 `rc=85 Bad executable`）。
+2. **真实构建**：在 `Documents/Workbench/buildcheck` 生成一个最小 Theos 插件
+   （`control` + `Makefile` + `Tweak.xm`），用与正常构建完全相同的环境跑
+   `make clean package FINALPACKAGE=1`，输出尾部 60 行与退出码。
+3. **报告**：自动判断最可能的根因（Bad executable / command not found / SYSROOT /
+   cannot execute …），写入 `Documents/Workbench/buildcheck.log`，
+   弹窗里可直接「复制报告」。
+
+顺带修：构建脚本把 `LC_ALL` 设成设备上并不存在的 `en_US.UTF-8`，导致每次起
+bash / make 都往 stderr 打 setlocale 警告、真错误被淹没 —— 改为 `C`。
+
+版本 1.4.54（359）。
+
 ## 1.4.53 · Build358
 
 **包内布局下 Logos 脚本的 shebang 没法改 —— 把 $THEOS/bin 镜像到可写层**
