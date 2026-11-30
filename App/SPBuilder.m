@@ -534,10 +534,19 @@ static NSString *SPCopyIntoPackages(NSString *source, NSString *packages, NSStri
     for (SPLogLine *l in tail) { [blob appendString:l.text]; [blob appendString:@"\n"]; }
     NSString *s = blob.lowercaseString;
 
+    // 顺序很重要：**具体规则必须在前面**。
+    // 原来 "sdk" 排在第 3 条，几乎任何一句带 SDK 的日志都会被它吃掉，
+    // 后面的 library not found / undefined symbols / 签名 全部不可达。
     struct { const char *needle; const char *hint; } rules[] = {
-        {"no such file or directory: 'make'", "找不到 make：Theos 没装好，或 PATH 里没有 theos/bin。"},
-        {"theos/makefiles", "THEOS 路径不对：找不到 Theos 的 makefiles 目录。"},
-        {"sdk", "找不到 SDK：检查 SDK 名称是否与 theos/sdks 里的目录一致。"},
+        // 工具链本身
+        {"no such file or directory: 'make'", "找不到 make：工具链没展开好 —— 设置 → Theos 工具链 → 右上角扳手「自检并修复」。"},
+        {"make: command not found", "PATH 里没有 make：同上，点一次「自检并修复」。"},
+        {"permission denied: make", "make 没有可执行位：自检会自动 chmod 0755，点一次扳手即可。"},
+        {"theos/makefiles", "THEOS 路径不对：找不到 makefiles 目录，自检会重建 theos-full/makefiles。"},
+        {"chosen sysroot does not exist", "SYSROOT 指向空目录：SDK 没装好或目录残缺，自检会报「SDK 不完整」。"},
+        {"ldid: command not found", "缺少 ldid：工具链里没找到，补签会被跳过（构建本身不受影响）。"},
+        {"no space left on device", "磁盘满：工具链约 550MB，先清空间再点「自检并修复」。"},
+        // 构建期
         {"logos", "Logos 预处理失败：检查 .x 文件里的 %hook/%orig 语法。"},
         {"error: expected", "C 语法错误：看上面第一个 error 行。"},
         {"fatal error: '", "头文件缺失：检查 SDK 或 vendor/include 是否包含对应头文件。"},
@@ -547,6 +556,8 @@ static NSString *SPCopyIntoPackages(NSString *source, NSString *packages, NSStri
         {"permission denied", "权限不足：真机编译时项目目录需要在 /var/mobile 下且可写。"},
         {"killed", "进程被杀：多半是内存不足，试试关掉 -j 并行或改用远程/CI 构建。"},
         {"theos_package_scheme", "包格式参数问题：rootless 需要较新的 Theos。"},
+        // 最笼统的一条放最后
+        {"sdk", "SDK 相关：检查 SDK 名称是否与 theos/sdks 里的目录一致。"},
     };
     for (size_t i = 0; i < sizeof(rules) / sizeof(rules[0]); i++) {
         if ([s rangeOfString:[NSString stringWithUTF8String:rules[i].needle]].location != NSNotFound) {

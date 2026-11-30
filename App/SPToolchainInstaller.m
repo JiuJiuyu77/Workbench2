@@ -937,6 +937,16 @@ static BOOL SPLinkStaysInside(NSString *destination, NSString *target, NSString 
 
 - (NSArray<NSString *> *)healChecksInRoot:(NSString *)root repairs:(NSMutableArray<NSString *> *)repairs {
     NSFileManager *fm = NSFileManager.defaultManager;
+
+    // ⓪ 空间：展开约 550MB、重装需要 1.1GB 峰值，空间不够时解压会静默截断
+    NSDictionary *fsAttr = [fm attributesOfFileSystemForPath:root error:NULL];
+    NSNumber *freeSize = fsAttr[NSFileSystemFreeSize];
+    if (freeSize) {
+        double gb = freeSize.doubleValue / 1073741824.0;
+        if (gb < 1.2)
+            [repairs addObject:[NSString stringWithFormat:@"可用空间仅 %.1f GB（建议 ≥1.5 GB）", gb]];
+    }
+
     // ① 可执行位（zip/tar 经 TrollStore 安装后经常丢）
     NSMutableArray<NSString *> *dirs = [NSMutableArray array];
     for (NSString *rel in @[@"helpers", @"bin", @"usr/bin", @"ollvm/bin",

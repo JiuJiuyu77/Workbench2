@@ -1,3 +1,10 @@
+## 1.4.42 · Build347
+
+1. **失败诊断顺序修正**：规则表里 `sdk` 排第 3，几乎任何带 SDK 的日志都会被它吃掉，后面的 `library not found`、`undefined symbols`、签名、内存不足全部不可达。改成「具体在前、笼统在后」，并补 5 条新规则：`make: command not found`、`permission denied: make`、`chosen sysroot does not exist`、`ldid: command not found`、`no space left on device`，每条都直接指向「设置 → Theos 工具链 → 扳手」。
+2. **自检增加空间检查（第 0 项）**：可用空间 < 1.2 GB 时提示「可用空间仅 x.x GB（建议 ≥1.5 GB）」——展开约 550MB、重装峰值 1.1GB，空间不足会让解压静默截断，表现正是「关键文件缺失」。
+
+版本 1.4.42（347）。
+
 ## 1.4.41 · Build346
 
 **修复链补三个盲点**
