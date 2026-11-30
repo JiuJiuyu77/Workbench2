@@ -763,11 +763,15 @@ static void TMCMarkStartup(NSString *stage) {
     [WBCrashGuard install];
     // BGTask handlers must be registered before this method returns, before scene connection.
     TFAIBackgroundRegister();
-    return YES;
-    // 包内工具链是压缩包：后台展开（不阻塞首屏）
+    // 包内工具链是压缩包：后台展开（不阻塞首屏）。
+    //
+    // **必须写在 return YES 前面**：这段原来放在 return 之后，是彻头彻尾的死代码，
+    // 结果「升级后自带的新工具链永远不会展开」，用户一直停在第一次装坏的那份
+    // （工具链页里 installed=03:53 / bundled=09:21 却一直不动，就是这个原因）。
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         [self autoInstallBundledToolchain:application];
     });
+    return YES;
 }
 - (BOOL)startInterfaceWithOptions:(NSDictionary *)options {
     if (self.interfaceStarted) return YES;

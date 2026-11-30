@@ -1,3 +1,37 @@
+## 1.4.50 · Build355
+
+**为什么装了 1.4.49 还是不行：自动展开是死代码**
+
+1.4.49 的诊断输出暴露了关键事实：`installed=2026-11-30T03:53:51Z` 而
+`bundled=2026-11-30T09:21:53Z` —— 包里的新工具链**从来没被展开过**，用户一直停在
+第一次装坏的那份上。原因在 `AppDelegate`：
+
+```objc
+- (BOOL)application:didFinishLaunchingWithOptions: {
+    TFAIBackgroundRegister();
+    return YES;                       // ← 这一行后面全是死代码
+    dispatch_async(..., ^{ [self autoInstallBundledToolchain:application]; });
+}
+```
+
+`autoInstallBundledToolchain`（版本指纹比对 + 解包 + 补签 + 自检）一次都没执行过。
+所以 1.4.49 做的补签修复根本没有机会跑。
+
+1. **修复死代码**：把后台展开移到 `return YES` 之前。
+2. **工具链页真正重做**（上一版只是把表格分了组，不是重做）：
+   - 顶部状态卡：28pt 图标 + 21pt 状态 + 说明 + 进度条 + 主按钮（展开 / 立即修复 / 重新展开）
+     + 次按钮（自检并修复）；状态区分「未安装 / 需要展开（版本不一致）/ 需要修复（shell 不能执行）/ 已就绪」。
+   - 主按钮按状态自动切换：版本过期 → 展开；shell 不能执行 → 补签；正常 → 重新展开。
+   - 关键文件区：每行显示「缺失 / 文件在但不可执行 / 可执行」+ 大小 + 路径，红黄绿图标。
+   - 右上角「复制诊断」不再藏在二级菜单里。
+   - footer 直接显示最近一次 shell 执行失败的原因（rc + 输出首行）。
+3. **补签结果落进诊断**：`shellError` 记录每个候选 shell 的 rc 与输出，页面/复制文本都能看到。
+4. **Theos 脚本执行位**：`theos-full/bin/*`（logos.pl 等）解包后是 0644，make 直接 exec 会
+   Permission denied。安装与自检都会补 0755。
+5. 安装验收的 SDK 目录补上 `theos-full/sdks`（原来只查 `sdks/`，布局不同会误删刚解开的工具链）。
+
+版本 1.4.50（355）。
+
 ## 1.4.49 · Build354
 
 **构建起不来：工具链二进制不能执行（errno 85）+ 工具链页重做 + SDK 显示修复**

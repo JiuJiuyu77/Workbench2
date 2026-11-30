@@ -25,6 +25,8 @@ static NSString *const kInstalledVersionKey = @"Workbench.toolchainVersion";
 @interface SPToolchainInstaller ()
 @property (nonatomic, strong) dispatch_queue_t queue;
 @property (nonatomic, assign) BOOL installing;
+/// 最近一次 shell 执行检查的失败原因（rc + 输出首行），给工具链页展示。
+@property (nonatomic, copy, nullable) NSString *lastShellError;
 @end
 
 @implementation SPToolchainInstaller
@@ -837,16 +839,27 @@ static BOOL SPMachOMagic(NSString *path) {
                        [root stringByAppendingPathComponent:@"usr/bin/bash"],
                        [root stringByAppendingPathComponent:@"bin/bash"]];
     NSFileManager *fm = NSFileManager.defaultManager;
+    NSMutableArray<NSString *> *errors = [NSMutableArray array];
     for (NSString *sh in cands) {
         if (![fm isExecutableFileAtPath:sh]) continue;
         NSDictionary *attr = [fm attributesOfItemAtPath:sh error:NULL];
         NSString *out = nil;
         int rc = SPSpawnWait(sh, @[@"-c", @"printf WBOK"], 8, &out);
-        if (rc == 0) return YES;
+        if (rc == 0) {
+            self.lastShellError = nil;
+            return YES;
+        }
+        NSString *line = [out componentsSeparatedByString:@"
+"].firstObject ?: @"";
+        NSString *one = [NSString stringWithFormat:@"%@ rc=%d", sh.lastPathComponent, rc];
+        if (line.length) one = [one stringByAppendingFormat:@"（%@）", line];
+        [errors addObject:one];
         SPLog(@"[!] shell 不能执行：%@（rc=%d，%lld 字节）%@", sh, rc,
               (long long)[attr[NSFileSize] longLongValue],
               out.length > 160 ? [out substringToIndex:160] : (out ?: @""));
     }
+    self.lastShellError = errors.count ? [errors componentsJoinedByString:@"；"]
+                                       : @"找不到可执行的 shell（helpers/bash 缺失）";
     return NO;
 }
 
@@ -906,6 +919,7 @@ static BOOL SPMachOMagic(NSString *path) {
     }
     d[@"tools"] = rows;
     d[@"shellOK"] = @([self shellRunsAtRoot:root]);
+    d[@"shellError"] = self.lastShellError ?: @"";
 
     // SDK：同时报告目录和真正的版本号（Studio 的「编译 SDK」就用这份）。
     NSMutableArray *sdks = [NSMutableArray array];
@@ -1164,6 +1178,19 @@ static BOOL SPMachOMagic(NSString *path) {
     }
     if (helperBins.count) SPLog(@"helpers 已 chmod 755：%lu 个（含 bash）", (unsigned long)helperBins.count);
 
+    // Theos 自己的脚本（logos.pl / dm.pl …）：解包后是 0644，make 会直接 exec 它们，
+    // 缺执行位就是 Permission denied（工具链页会显示「文件在但不可执行」）。
+    for (NSString *rel in @[@"theos-full/bin", @"theos-runtime/bin", @"theos/bin"]) {
+        NSString *d = [dst stringByAppendingPathComponent:rel];
+        for (NSString *b in [fm contentsOfDirectoryAtPath:d error:NULL] ?: @[]) {
+            NSString *p = [d stringByAppendingPathComponent:b];
+            BOOL isDir = NO;
+            if (![fm fileExistsAtPath:p isDirectory:&isDir] || isDir) continue;
+            if ([fm isExecutableFileAtPath:p]) continue;
+            [fm setAttributes:@{NSFilePosixPermissions: @(0755)} ofItemAtPath:p error:NULL];
+        }
+    }
+
     // 逆向工具与 ollvm 里的可执行文件
     for (NSString *d in @[self.reverseBinDir, [self.ollvmRoot stringByAppendingPathComponent:@"bin"]]) {
         for (NSString *b in [fm contentsOfDirectoryAtPath:d error:NULL] ?: @[]) {
@@ -1235,7 +1262,7 @@ static BOOL SPMachOMagic(NSString *path) {
     // SDK：至少一个带 SDKSettings.json 的
     {
         BOOL anySDK = NO;
-        for (NSString *rel in @[@"sdks", @"theos/sdks", @"theos-root/theos/sdks"]) {
+        for (NSString *rel in @[@"theos-full/sdks", @"sdks", @"theos/sdks", @"theos-root/theos/sdks"]) {
             NSString *dir = [dst stringByAppendingPathComponent:rel];
             for (NSString *name in [fm contentsOfDirectoryAtPath:dir error:NULL] ?: @[]) {
                 if (![name hasPrefix:@"iPhoneOS"] || ![name hasSuffix:@".sdk"]) continue;
@@ -1257,10 +1284,10 @@ static BOOL SPMachOMagic(NSString *path) {
              [missing componentsJoinedByString:@"、"]]);
     }
 
-    // 工具链二进制在打包时已用 codesign 签好 ad-hoc（见 scripts/build.py），
-    // 这里**不再**重复跑 ldid：设备上对 660 个文件逐个签名要几分钟，
-    // 而且 ldid 本身也是刚解出来的，签名状态不确定时会互相卡住。
-    // 运行期新下载的组件仍由 SPToolchainDownloader 负责补签。
+    // 工具链二进制已在上面用包内 ldid 补签并验证过（见 resignToolchainAtRoot:）。
+    // 这里只落标记；如果 shell 仍然不能执行，标记照写但 shellOK 为 0，
+    // 工具链页会显示「需要修复」而不是假装成功。
+    if (!shellOK) SPLog(@"[!] 安装完成但 shell 不可执行（页面会显示「需要修复」）");
 
     // 落一个标记文件（isInstalled 用）
     NSString *stampText = [NSString stringWithFormat:@"installed at %@\n", [NSDate date]];
@@ -1330,6 +1357,23 @@ static BOOL SPMachOMagic(NSString *path) {
                 [repairs addObject:@"shell 仍不能执行（已补签），建议重新展开工具链"];
             }
         }
+    }
+
+    // ①.6 Theos 自己的脚本（logos.pl / dm.pl …）：解包后经常是 0644，
+    // make 会直接 exec 它们，缺执行位就是 Permission denied。
+    {
+        NSInteger fixedBins = 0;
+        for (NSString *rel in @[@"theos-full/bin", @"theos-runtime/bin", @"theos/bin"]) {
+            NSString *d = [root stringByAppendingPathComponent:rel];
+            for (NSString *f in [fm contentsOfDirectoryAtPath:d error:NULL] ?: @[]) {
+                NSString *p = [d stringByAppendingPathComponent:f];
+                BOOL isDir = NO;
+                if (![fm fileExistsAtPath:p isDirectory:&isDir] || isDir) continue;
+                if ([fm isExecutableFileAtPath:p]) continue;
+                if ([fm setAttributes:@{NSFilePosixPermissions: @(0755)} ofItemAtPath:p error:NULL]) fixedBins++;
+            }
+        }
+        if (fixedBins) [repairs addObject:[NSString stringWithFormat:@"修复 Theos 脚本执行位 %ld 个", (long)fixedBins]];
     }
 
     // ② theos-full 缺 makefiles（平铺布局打包后常见）

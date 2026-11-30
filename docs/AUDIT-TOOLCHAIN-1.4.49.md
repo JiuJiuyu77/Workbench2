@@ -67,6 +67,17 @@ return cached.length ? cached : @"/bin/sh";
 `SDKSettings.json/plist`（与自检一致，不再要求 `usr/include`）。请求的版本不存在时回退到
 已安装的最高版本，界面显示的就是真实会用的版本；选择器列出实际安装的版本。
 
+## 四点五、编译 SDK 设置没接到构建上
+
+- 所有构建入口（`CompilerController`、`WorkbenchHealth`、`SPRemoteServer`）都调用
+  `localProfileWithSDK:nil`，`SPToolchain` 于是永远取「最高版本」——默认构建设置里选的
+  SDK 对构建没有任何影响。
+- `SPToolchain.sdkDirectoryIsComplete` 还额外要求 `usr/include`，而自检只认
+  `SDKSettings.json`，两处判据不一致：工具链页显示 SDK 正常、项目页却报「没找到 SDK」。
+
+修复：`localProfileWithSDK:nil` 时读取 `TMCSDKBuildSettings` 的 `sdkVersion` 拼成
+`iPhoneOS<版本>.sdk`；完整性判据统一为 `SDKSettings.json/plist`。
+
 ## 五、工具链页重做
 
 原来的三块（安装位置 / 可安装组件 / 当前版本）看不出「为什么构建起不来」。新版：
@@ -83,3 +94,15 @@ return cached.length ? cached : @"/bin/sh";
 - 本机没有 iOS SDK/Theos，只做到：静态检查（`lint_objc.py` 无 E 级）、括号平衡、CI 编译通过。
 - 真机上能否 exec 仍取决于设备是否允许 ad-hoc 子进程；1.4.49 把「谁签名、什么时候签、
   签完怎么验证」都做成了可见的（页面 + 日志），若仍失败，日志会给出 ldid 的退出码与原因。
+
+## 七、追加（1.4.50）：自动展开是死代码
+
+1.4.49 的真机诊断：`installed=03:53:51Z`、`bundled=09:21:53Z`、`shellOK=0`。
+
+- `AppDelegate didFinishLaunchingWithOptions` 里 `return YES;` 写在后台展开之前，
+  `autoInstallBundledToolchain` 从未执行 → 升级后包内的新工具链永远不展开，
+  用户一直用第一次装坏的那份，1.4.49 的补签自然也没机会跑。
+- 修复：把展开移到 `return` 之前。
+- 工具链页按状态驱动：版本不一致时主按钮就是「展开内置工具链」，顶部状态卡直接写
+  「包内工具链 X，当前装的是 Y」。
+- 安装验收的 SDK 探测补 `theos-full/sdks`（原来只查 `sdks/`，可能把刚解开的工具链判为不完整并删除）。
