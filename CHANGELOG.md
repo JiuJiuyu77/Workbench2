@@ -1,10 +1,10 @@
 ## 1.4.46 · Build351
 
-**代码审查：子进程链路三处真缺陷 + 定时器泄漏**
+**代码审查：子进程 / JIT 链路四处真缺陷 + 定时器泄漏**
 
 本轮按「先读代码、再改」的方式审查了 SPSession / SPBuilder / SPToolchainInstaller /
-SPProcessGuard / ArchiveImport 等核心路径，修掉 4 类会真实咬人的问题，并把其中两类
-补进静态检查（下次改坏会直接失败）。
+SPProcessGuard / SPJITService / ArchiveImport 等核心路径，修掉 5 类会真实咬人的问题，
+并把其中两类补进静态检查（下次改坏会直接失败）。
 
 1. **pipe 失败时 close 未初始化的 fd**（`SPSession.launch`）
    `int pfd[2], efd[2];` 未初始化；`pipe(pfd)` 自己失败时数组里是栈上的随机值，
@@ -29,6 +29,13 @@ SPProcessGuard / ArchiveImport 等核心路径，修掉 4 类会真实咬人的�
    `StudioEditor` 构建完成的 0.35s 刷新定时器：连续进入或连续构建时旧 timer 不会被
    回收，多个 timer 同时刷新（耗电、列表重复 reload、控制器不释放）。
    现在创建前先 `invalidate`。
+
+5. **JIT helper 通信没有超时**（`SPJITService.sendCommand`）
+   `read()` 是阻塞的：helper 卡住（accept 后不回话）时探测线程永久挂起，而
+   `SPJIT.probe` 的 `_probePending` 只有探测返回才复位 —— 之后整个进程里 JIT 状态
+   再也不会刷新（界面一直「检测中」）。
+   现在 socket 设 3 秒收发超时，`write` 处理部分写入与 EINTR；超时按失败处理并
+   把服务状态置为失败（下次探测会重新拉起 helper）。
 
 **静态检查新增两项**（`scripts/lint_objc.py`，E 级仍会让 CI 失败）
 

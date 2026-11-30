@@ -199,6 +199,14 @@ extern char **environ;
         return nil;
     }
 
+    // **必须有超时**：helper 若卡住（或 accept 后不回话），read() 会永远阻塞。
+    // 这条链路跑在 JIT 探测的串行队列上，卡住一次就会让 _probePending 永远为 YES，
+    // 之后整个进程里 JIT 状态再也不刷新（界面一直「检测中」）。
+    struct timeval tv;
+    tv.tv_sec = 3; tv.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
@@ -213,18 +221,37 @@ extern char **environ;
     }
 
     NSString *line = [command stringByAppendingString:@"\n"];
-    write(fd, line.UTF8String, line.length);
+    // write 可能只写一部分（SIGPIPE 会直接杀进程，这里已由 spawn 的 sigdefault 复位处理）
+    const char *bytes = line.UTF8String;
+    size_t remaining = strlen(bytes);
+    size_t offset = 0;
+    while (offset < remaining) {
+        ssize_t n = write(fd, bytes + offset, remaining - offset);
+        if (n > 0) { offset += (size_t)n; continue; }
+        if (n < 0 && errno == EINTR) continue;
+        close(fd);
+        if (error) *error = SPError(SPErrorCodeIO, @"向 helper 写入命令失败");
+        return nil;
+    }
 
     // 读回复（单行）
     NSMutableData *buffer = [NSMutableData data];
     char chunk[1024];
+    BOOL timedOut = NO;
     while (buffer.length < 8192) {
         ssize_t n = read(fd, chunk, sizeof(chunk));
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) { timedOut = YES; break; }
         if (n <= 0) break;
         [buffer appendBytes:chunk length:(NSUInteger)n];
         if (memchr(chunk, '\n', (size_t)n)) break;
     }
     close(fd);
+    if (timedOut && !buffer.length) {
+        if (error) *error = SPError(SPErrorCodeTimeout, @"helper 3 秒内没有响应");
+        self.state = SPJITServiceStateFailed;
+        return nil;
+    }
 
     NSString *reply = [[NSString alloc] initWithData:buffer encoding:NSUTF8StringEncoding] ?: @"";
     reply = [reply stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];

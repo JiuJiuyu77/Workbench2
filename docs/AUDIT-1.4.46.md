@@ -12,6 +12,7 @@
 | 2 | 同上（spawn 降级链） | 起不来时用 `/bin/sh` 重试，但沿用原 `argv` | `sh` 把 `argv[1]` 当脚本：有参数时参数被当脚本执行；无参数时读 stdin 后 **exit 0**，失败被当成成功 | 按目标类型重建 argv：脚本 / shell / 二进制（`sh -c 'exec "$0" "$@"'`）三种；候选 shell 不存在则跳过 |
 | 3 | `SPSession.m -runShell:` | 临时脚本删除逻辑包在 `onFinish` 包装里 | 调用方在 `runShell` 之后重设 `onFinish` 会覆盖包装，`wb-exec-*.sh` 永久留在 tmp | 新增 `cleanupPaths`，`finishNotifying` 统一删除 |
 | 4 | `TFAIISHHub.m` / `TFAIBuildQueue.m` / `DXRemoteSettings.m` / `Studio.m` | 重复创建 `NSTimer` 前未 `invalidate` | 旧 timer 继续跑：重复刷新、耗电、控制器不释放 | 创建前先 `invalidate` |
+| 5 | `SPJITService.m -sendCommand:error:` | 与 helper 的 socket 无超时，`read()` 永久阻塞 | `_probePending` 不复位 → 本次进程内 JIT 状态再也不刷新；探测队列被占死 | socket 设 3s 收发超时；`write` 处理部分写与 EINTR；超时置失败态 |
 
 ## 二、静态检查新增
 
