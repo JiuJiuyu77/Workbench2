@@ -605,6 +605,14 @@ static BOOL SPLinkStaysInside(NSString *destination, NSString *target, NSString 
 
 /// 包内 manifest 的 builtAt 作为版本号
 - (nullable NSString *)bundledVersion {
+    // 打包时在 App 包根目录写了 Toolchain.version（tar.gz 里的 manifest 读不出来），
+    // 有它才能识别「换了新工具链」并自动重装。
+    NSString *vf = [[NSBundle mainBundle] pathForResource:@"Toolchain" ofType:@"version"];
+    if (vf) {
+        NSString *s = [[NSString stringWithContentsOfFile:vf encoding:NSUTF8StringEncoding error:NULL]
+                       stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (s.length) return s;
+    }
     NSString *manifest = [self.bundledRoot stringByAppendingPathComponent:@"manifest.json"];
     NSData *d = [NSData dataWithContentsOfFile:manifest];
     if (!d) return nil;
@@ -1025,6 +1033,22 @@ static BOOL SPLinkStaysInside(NSString *destination, NSString *target, NSString 
             [missing addObject:rel];
     }
     if (missing.count) [repairs addObject:[@"缺少 " stringByAppendingString:[missing componentsJoinedByString:@"/"]]];
+
+    // ⑨ SDK 完整性：目录在但缺 SDKSettings.json / usr/include 就是坏包，
+    // 直接 make 只会报「chosen SYSROOT does not exist」，看不出根因。
+    NSMutableArray *brokenSDK = [NSMutableArray array];
+    for (NSString *x in sdkList ?: @[]) {
+        if (![x.pathExtension isEqualToString:@"sdk"]) continue;
+        NSString *sd = [sdks stringByAppendingPathComponent:x];
+        if (![fm fileExistsAtPath:[sd stringByAppendingPathComponent:@"SDKSettings.json"]]
+            && ![fm fileExistsAtPath:[sd stringByAppendingPathComponent:@"SDKSettings.plist"]])
+            [brokenSDK addObject:x];
+        else if (![fm fileExistsAtPath:[sd stringByAppendingPathComponent:@"usr/include"]])
+            [brokenSDK addObject:x];
+    }
+    if (brokenSDK.count)
+        [repairs addObject:[NSString stringWithFormat:@"SDK 不完整：%@（重新导入）",
+                            [brokenSDK componentsJoinedByString:@"、"]]];
 
     return repairs;
 }

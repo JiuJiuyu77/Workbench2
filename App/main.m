@@ -674,7 +674,11 @@ extern UIViewController *TMCStorageBackup258Regression(void);
 }
 - (void)autoInstallBundledToolchain:(UIApplication *)application {
     SPToolchainInstaller *inst = [SPToolchainInstaller shared];
-    if (!inst.hasBundledToolchain || inst.isInstalled || inst.installing) return;
+    if (!inst.hasBundledToolchain || inst.installing) return;
+    // 以前只要 isInstalled 就直接 return：App 换版带了新工具链也不会更新，
+    // 用户永远停在第一次装的那份。现在比对指纹，不同就重新展开。
+    NSString *wantVer = inst.bundledVersion;
+    if (inst.isInstalled && (!wantVer.length || [wantVer isEqualToString:inst.installedVersion])) return;
     // 包内工具链是 Toolchain.tar.gz：首启在后台展开到 Documents 并补签，
     // 否则构建/终端都没有可用二进制。
     TMCMarkStartup(@"自动展开内置工具链：开始");

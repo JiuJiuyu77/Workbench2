@@ -32,8 +32,11 @@ typedef void (^SPInstallCompletion)(BOOL ok, NSError *_Nullable error);
 /// 是否已安装且完整
 @property (nonatomic, readonly, getter=isInstalled) BOOL installed;
 
-/// 已安装版本（包内 manifest 里的 builtAt），用于判断是否需要重新展开
+/// 已安装版本（写入 NSUserDefaults，用于判断是否需要重新展开）
 @property (nonatomic, readonly, nullable) NSString *installedVersion;
+
+/// 包内工具链版本（Toolchain.version 指纹；旧布局回落到 manifest.builtAt）
+@property (nonatomic, readonly, nullable) NSString *bundledVersion;
 
 /// 是否正在安装
 @property (nonatomic, readonly, getter=isInstalling) BOOL installing;

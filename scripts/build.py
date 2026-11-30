@@ -181,7 +181,7 @@ info = {
     'CFBundleExecutable': 'Workbench', 'CFBundleIdentifier': args.bundle_id,
     'CFBundleName': 'Workbench', 'CFBundleDisplayName': 'Workbench',
     'CFBundleDevelopmentRegion': 'zh-Hans', 'CFBundleLocalizations': ['zh-Hans', 'en'],
-    'NSCameraUsageDescription': '拍摄照片用于项目文件、截图记录与问题反馈。', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.4.40', 'CFBundleVersion': '345', 'WorkbenchEdition': 'opensource',
+    'NSCameraUsageDescription': '拍摄照片用于项目文件、截图记录与问题反馈。', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.4.41', 'CFBundleVersion': '346', 'WorkbenchEdition': 'opensource',
     'CFBundleDocumentTypes': [{'CFBundleTypeName':'Workbench Files','CFBundleTypeRole':'Editor','LSHandlerRank':'Alternate','LSItemContentTypes':['public.data','public.archive','public.source-code']}],
     'CFBundleURLTypes': [{'CFBundleURLName':'Workbench Incoming','CFBundleURLSchemes':['workbench', 'workbench']}],
     'BGTaskSchedulerPermittedIdentifiers': ['com.HuQing.Workbench.ai.processing'],
@@ -495,6 +495,8 @@ if not args.simulator:
         _tc_arc = app / 'Toolchain.tar.gz'
         subprocess.run(['tar', '-czf', str(_tc_arc), '-C', str(_tc_dir), '.'], check=True)
         shutil.rmtree(_tc_dir)
+        # 版本指纹放包根目录：installer 用它判断「工具链换了，需要重新展开」
+        (app / 'Toolchain.version').write_text(time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()))
         print('Toolchain packed: %s (%.1f MB)' % (_tc_arc.name, _tc_arc.stat().st_size / 1048576.0))
     # 关键：`codesign --remove-signature` 对「由 ldid 签过的」二进制会静默失败，
     # 这些文件随后会让 TrollStore 的 `ldid -s` 命中 sputn 断言（返回 175）。

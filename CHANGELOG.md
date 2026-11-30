@@ -1,3 +1,13 @@
+## 1.4.41 · Build346
+
+**修复链补三个盲点**
+
+1. **工具链换了不生效**：`autoInstallBundledToolchain` 只要 `isInstalled` 就 return，App 升级带了新工具链也永远停在第一次装的那份。现在打包时在包根写 `Toolchain.version`（tar.gz 里的 manifest 读不到），启动时比对指纹，不同就自动重新展开。
+2. **SDK 坏包检测**：`theos-full/sdks/*.sdk` 存在但缺 `SDKSettings.json`（或 `usr/include`）时，自检直接报「SDK 不完整：xxx（重新导入）」，而不是让 make 抛一句 `chosen SYSROOT does not exist`。
+3. `bundledVersion` 公开到头文件，供启动逻辑判断。
+
+版本 1.4.41（346）。
+
 ## 1.4.40 · Build345
 
 **修复能力扩展（自检从 5 项到 8 项）+ 手动入口**
