@@ -69,6 +69,23 @@ typedef void (^SPSelfHealCompletion)(BOOL ok, NSArray<NSString *> *repairs, NSEr
 /// 包内 Toolchain 在 iOS 上是只读的，写进去会报「没有权限」。
 @property (nonatomic, readonly) NSString *writableRoot;
 
+/// 启动时确认工具链可执行（必要时自动补签一次）。后台队列，回调在主线程。
+- (void)ensureExecutableWithCompletion:(nullable void (^)(BOOL ok, NSString *detail))completion;
+
+/// 诊断快照（工具链页展示用；只读文件系统，不阻塞）。
+/// 键：root / installed / version / bundledVersion / freeGB / ldid / shellOK / tools[] / sdks[]
+- (NSDictionary *)diagnostics;
+
+/// 给已展开的工具链补 ad-hoc 签名（阻塞，请在后台队列调用）。
+/// 返回成功数量；-1 表示找不到可执行的 ldid（包内 bin/ldid 也没有）。
+- (NSInteger)resignToolchainAtRoot:(NSString *)root progress:(nullable SPInstallProgress)progress;
+
+/// 给任意目录（递归）下的 Mach-O 补签，组件下载后用。返回成功数量，-1 = ldid 不可用。
+- (NSInteger)resignMachOsUnderPath:(NSString *)dir progress:(nullable SPInstallProgress)progress;
+
+/// 真跑一次 shell（bash -c），确认工具链里的二进制能执行。
+- (BOOL)shellRunsAtRoot:(NSString *)root;
+
 /// 用 App 内嵌的 libarchive 解包（**不依赖设备上的 tar / zstd / dpkg-deb**）。
 /// 支持 tar / tar.gz / tar.xz / tar.zst / zip / 7z / deb 等；
 /// 保留可执行位与相对符号链接（越界链接会被丢弃），可解到已存在的目录。

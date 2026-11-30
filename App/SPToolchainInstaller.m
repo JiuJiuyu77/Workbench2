@@ -12,7 +12,13 @@
 #import <fcntl.h>
 #import <unistd.h>
 #import <sys/stat.h>
+#import <spawn.h>
+#import <sys/wait.h>
+#import <signal.h>
+#import <string.h>
 #import <errno.h>
+
+extern char **environ;
 
 static NSString *const kInstalledVersionKey = @"Workbench.toolchainVersion";
 
@@ -570,15 +576,26 @@ static BOOL SPLinkStaysInside(NSString *destination, NSString *target, NSString 
             int fd = open(target.fileSystemRepresentation,
                           O_CREAT | O_WRONLY | O_TRUNC | O_NOFOLLOW, 0644);
             if (fd < 0) { failure = [NSString stringWithFormat:@"无法写入 %@（%s）", relative, strerror(errno)]; break; }
+            la_int64_t declared = archive_entry_size(entry);
             char buffer[65536];
             la_ssize_t length = 0;
+            long long written = 0;
             BOOL writeOK = YES;
             while ((length = archive_read_data(reader, buffer, sizeof(buffer))) > 0) {
                 if (!SPWriteAllBytes(fd, buffer, (size_t)length)) { writeOK = NO; break; }
+                written += length;
             }
             if (length < 0) writeOK = NO;
             close(fd);
             if (!writeOK) { failure = [NSString stringWithFormat:@"解压写入失败：%@", relative]; break; }
+            // **大小校验**：空间不足/IO 错误时 write 可能只写了一半却不报错，
+            // 出来的是「长度对不上的半个二进制」—— 文件在、执行位在，
+            // 一 spawn 就是 errno 85（EBADEXEC），排查时完全看不出是解包造成的。
+            if (declared >= 0 && written != (long long)declared) {
+                failure = [NSString stringWithFormat:@"解压不完整：%@（应为 %lld 字节，实际 %lld）",
+                           relative, (long long)declared, written];
+                break;
+            }
             mode_t perm = archive_entry_perm(entry) & 0777;
             if (!perm) perm = 0644;
             if (perm & 0111) perm |= 0755;
@@ -595,6 +612,316 @@ static BOOL SPLinkStaysInside(NSString *destination, NSString *target, NSString 
         return NO;
     }
     return YES;
+}
+
+#pragma mark - 可执行性 / 补签
+
+/// 直接 spawn 一个可执行文件并等它结束。
+///
+/// **不能经过 shell**：这条链路本身就是「shell 跑不起来」时才用的，
+/// 再套一层 sh 等于把问题原样带回来。
+/// 返回退出码（128+信号 / -1 启动失败），output 收集 stdout+stderr（最多 8KB）。
+static int SPSpawnWait(NSString *exe, NSArray<NSString *> *args, NSTimeInterval timeout, NSString **output) {
+    if (!exe.length) return -1;
+    int pfd[2] = {-1, -1};
+    if (pipe(pfd) != 0) return -1;
+    fcntl(pfd[0], F_SETFL, O_NONBLOCK);
+
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_adddup2(&fa, pfd[1], STDOUT_FILENO);
+    posix_spawn_file_actions_adddup2(&fa, pfd[1], STDERR_FILENO);
+    posix_spawn_file_actions_addclose(&fa, pfd[0]);
+    posix_spawn_file_actions_addclose(&fa, pfd[1]);
+
+    char **argv = calloc(args.count + 2, sizeof(char *));
+    const char *name = exe.lastPathComponent.UTF8String ?: "tool";
+    argv[0] = strdup(name);
+    for (NSUInteger i = 0; i < args.count; i++) {
+        const char *a = [args[i] isKindOfClass:NSString.class] ? [(NSString *)args[i] UTF8String] : "";
+        argv[i + 1] = strdup(a ? a : "");
+    }
+    argv[args.count + 1] = NULL;
+
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setpgroup(&attr, 0);
+
+    pid_t pid = -1;
+    int rc = posix_spawn(&pid, exe.fileSystemRepresentation, &fa, &attr, argv, environ);
+    for (NSUInteger i = 0; i <= args.count; i++) free(argv[i]);
+    free(argv);
+    posix_spawnattr_destroy(&attr);
+    posix_spawn_file_actions_destroy(&fa);
+    close(pfd[1]);
+
+    if (rc != 0) {
+        close(pfd[0]);
+        if (output) *output = [NSString stringWithFormat:@"posix_spawn 失败 rc=%d (%s)", rc, strerror(rc)];
+        return -1;
+    }
+
+    NSMutableData *buf = [NSMutableData data];
+    int status = 0;
+    BOOL exited = NO, eof = NO;
+    NSTimeInterval deadline = [NSDate timeIntervalSinceReferenceDate] + MAX(1.0, timeout);
+    while (!(exited && eof)) {
+        char chunk[1024];
+        ssize_t n = read(pfd[0], chunk, sizeof(chunk));
+        if (n > 0) {
+            if (buf.length < 8192) [buf appendBytes:chunk length:(NSUInteger)n];
+            continue;
+        }
+        if (n == 0) eof = YES;
+        if (!exited) {
+            pid_t w = waitpid(pid, &status, WNOHANG);
+            if (w == pid) exited = YES;
+        }
+        if ([NSDate timeIntervalSinceReferenceDate] > deadline) {
+            kill(pid, SIGKILL);
+            waitpid(pid, &status, 0);
+            exited = YES;
+            eof = YES;
+        }
+        if (!(exited && eof)) usleep(20000);
+    }
+    close(pfd[0]);
+    if (output) *output = [[NSString alloc] initWithData:buf encoding:NSUTF8StringEncoding] ?: @"";
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return -1;
+}
+
+/// 读文件头判断是不是 Mach-O（thin 32/64 与 fat/fat64 都算）。
+static BOOL SPMachOMagic(NSString *path) {
+    int fd = open(path.fileSystemRepresentation, O_RDONLY);
+    if (fd < 0) return NO;
+    unsigned char m[4] = {0};
+    ssize_t n = read(fd, m, 4);
+    close(fd);
+    if (n != 4) return NO;
+    static const unsigned char magics[][4] = {
+        {0xCF, 0xFA, 0xED, 0xFE}, {0xFE, 0xED, 0xFA, 0xCF},
+        {0xCE, 0xFA, 0xED, 0xFE}, {0xFE, 0xED, 0xFA, 0xCE},
+        {0xCA, 0xFE, 0xBA, 0xBE}, {0xBE, 0xBA, 0xFE, 0xCA},
+        {0xCA, 0xFE, 0xBA, 0xBF},
+    };
+    for (size_t i = 0; i < sizeof(magics) / sizeof(magics[0]); i++) {
+        if (memcmp(m, magics[i], 4) == 0) return YES;
+    }
+    return NO;
+}
+
+- (double)freeSpaceGB {
+    NSDictionary *a = [NSFileManager.defaultManager attributesOfFileSystemForPath:self.writableRoot error:NULL];
+    NSNumber *free = a[NSFileSystemFreeSize];
+    return free ? free.doubleValue / 1073741824.0 : -1;
+}
+
+/// 可用于补签的 ldid：**优先 App 包内 bin/ldid**。
+///
+/// 包内那份是 TrollStore 安装时随 bundle 一起签名/补签的，一定能执行；
+/// 工具链里解出来的 ldid 自身可能就是「跑不起来的那个」。
+- (nullable NSString *)resigningLdidInRoot:(NSString *)root {
+    NSArray *cands = @[[[NSBundle mainBundle].bundlePath stringByAppendingPathComponent:@"bin/ldid"],
+                       [root stringByAppendingPathComponent:@"helpers/ldid"],
+                       [root stringByAppendingPathComponent:@"theos-root/usr/bin/ldid"],
+                       [root stringByAppendingPathComponent:@"usr/bin/ldid"],
+                       [root stringByAppendingPathComponent:@"bin/ldid"]];
+    for (NSString *p in cands) {
+        if ([[NSFileManager defaultManager] isExecutableFileAtPath:p]) return p;
+    }
+    return nil;
+}
+
+/// 给工具链里所有 Mach-O 补 ad-hoc 签名。
+/// 返回成功数量；ldid 自己跑不起来时返回 -1（调用方据此提示「需要重新安装」）。
+- (NSInteger)resignToolchainAtRoot:(NSString *)root progress:(SPInstallProgress)progress {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *ldid = [self resigningLdidInRoot:root];
+    if (!ldid) {
+        SPLog(@"[!] 补签跳过：找不到可执行的 ldid（包内 bin/ldid 与工具链里都没有）");
+        return -1;
+    }
+    NSString *probe = nil;
+    int prc = SPSpawnWait(ldid, @[@"-v"], 5, &probe);
+    if (prc != 0) {
+        NSString *detail = probe.length > 200 ? [probe substringToIndex:200] : (probe ?: @"");
+        SPLog(@"[!] 补签跳过：ldid 不能执行（rc=%d）%@", prc, detail);
+        return -1;
+    }
+
+    NSArray *dirs = @[@"helpers", @"bin", @"theos-root/usr/bin", @"theos-full/bin",
+                      @"ollvm/bin", @"bin-lld", @"reverse/bin", @"swift-toolchain/usr/bin",
+                      @"ios-tools/usr/bin", @"usr/bin"];
+    NSMutableArray<NSString *> *files = [NSMutableArray array];
+    for (NSString *rel in dirs) {
+        NSString *dir = [root stringByAppendingPathComponent:rel];
+        for (NSString *name in [fm contentsOfDirectoryAtPath:dir error:NULL] ?: @[]) {
+            NSString *p = [dir stringByAppendingPathComponent:name];
+            BOOL isDir = NO;
+            if (![fm fileExistsAtPath:p isDirectory:&isDir] || isDir) continue;
+            if (!SPMachOMagic(p)) continue;
+            [files addObject:p];
+        }
+    }
+
+    // 先签 shell 与 ldid，再签其余：中途被打断时至少能起子进程。
+    NSMutableArray<NSString *> *ordered = [NSMutableArray array];
+    for (NSString *p in @[[root stringByAppendingPathComponent:@"helpers/bash"], ldid]) {
+        if ([files containsObject:p]) [ordered addObject:p];
+    }
+    for (NSString *p in files) if (![ordered containsObject:p]) [ordered addObject:p];
+
+    NSInteger ok = 0;
+    NSUInteger total = ordered.count;
+    for (NSUInteger i = 0; i < total; i++) {
+        NSString *p = ordered[i];
+        int rc = SPSpawnWait(ldid, @[@"-S", p], 30, NULL);
+        if (rc != 0) rc = SPSpawnWait(ldid, @[@"-s", p], 30, NULL);
+        if (rc == 0) ok++;
+        if (progress && (i % 25 == 0 || i + 1 == total)) {
+            progress(0.97, [NSString stringWithFormat:@"修复工具链签名 %lu/%lu",
+                             (unsigned long)(i + 1), (unsigned long)total]);
+        }
+    }
+    SPLog(@"工具链补签：%ld/%lu 个 Mach-O", (long)ok, (unsigned long)total);
+    return ok;
+}
+
+- (NSArray<NSString *> *)machOFilesUnderPath:(NSString *)dir depth:(NSInteger)depth {
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    if (depth > 8 || out.count > 5000) return out;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    BOOL isDir = NO;
+    if (![fm fileExistsAtPath:dir isDirectory:&isDir] || !isDir) return out;
+    for (NSString *name in [fm contentsOfDirectoryAtPath:dir error:NULL] ?: @[]) {
+        NSString *p = [dir stringByAppendingPathComponent:name];
+        BOOL d = NO;
+        if (![fm fileExistsAtPath:p isDirectory:&d]) continue;
+        if (d) [out addObjectsFromArray:[self machOFilesUnderPath:p depth:depth + 1]];
+        else if (SPMachOMagic(p)) [out addObject:p];
+    }
+    return out;
+}
+
+/// 给任意目录下的 Mach-O 补签（组件下载后用，递归）。
+/// 返回成功数量；-1 表示没有可执行的 ldid。
+- (NSInteger)resignMachOsUnderPath:(NSString *)dir progress:(SPInstallProgress)progress {
+    NSString *ldid = [self resigningLdidInRoot:self.installRoot];
+    if (!ldid) {
+        SPLog(@"[!] 组件补签跳过：找不到可执行的 ldid");
+        return -1;
+    }
+    NSArray<NSString *> *files = [self machOFilesUnderPath:dir depth:0];
+    NSInteger ok = 0;
+    for (NSUInteger i = 0; i < files.count; i++) {
+        int rc = SPSpawnWait(ldid, @[@"-S", files[i]], 30, NULL);
+        if (rc != 0) rc = SPSpawnWait(ldid, @[@"-s", files[i]], 30, NULL);
+        if (rc == 0) ok++;
+        if (progress && (i % 25 == 0 || i + 1 == files.count)) {
+            progress(0.95, [NSString stringWithFormat:@"补签组件 %lu/%lu",
+                            (unsigned long)(i + 1), (unsigned long)files.count]);
+        }
+    }
+    SPLog(@"组件补签：%ld/%lu 个 Mach-O（%@）", (long)ok, (unsigned long)files.count, dir.lastPathComponent);
+    return ok;
+}
+
+/// 真跑一次 shell，确认解出来的二进制能执行（比看文件大小可靠）。
+/// 失败时把每个候选的退出码写进日志 —— EBADEXEC(85) 就是签名/截断问题。
+- (BOOL)shellRunsAtRoot:(NSString *)root {
+    NSArray *cands = @[[root stringByAppendingPathComponent:@"helpers/bash"],
+                       [root stringByAppendingPathComponent:@"helpers/sh"],
+                       [root stringByAppendingPathComponent:@"usr/bin/bash"],
+                       [root stringByAppendingPathComponent:@"bin/bash"]];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    for (NSString *sh in cands) {
+        if (![fm isExecutableFileAtPath:sh]) continue;
+        NSDictionary *attr = [fm attributesOfItemAtPath:sh error:NULL];
+        NSString *out = nil;
+        int rc = SPSpawnWait(sh, @[@"-c", @"printf WBOK"], 8, &out);
+        if (rc == 0) return YES;
+        SPLog(@"[!] shell 不能执行：%@（rc=%d，%lld 字节）%@", sh, rc,
+              (long long)[attr[NSFileSize] longLongValue],
+              out.length > 160 ? [out substringToIndex:160] : (out ?: @""));
+    }
+    return NO;
+}
+
+/// 启动时的轻量自修复：确认工具链里的 shell 能执行，不能就用包内 ldid 补签一次。
+/// （老版本装好的工具链不会重新展开，所以单独走这一步，否则用户升级后仍然是坏的。）
+- (void)ensureExecutableWithCompletion:(void (^)(BOOL ok, NSString *detail))completion {
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self.queue, ^{
+        __strong typeof(weakSelf) self = weakSelf; if (!self) return;
+        NSString *detail = @"";
+        BOOL installed = self.isInstalled;
+        BOOL ok = installed && [self shellRunsAtRoot:self.installRoot];
+        if (installed && !ok) {
+            SPLog(@"[!] 工具链 shell 不能执行，尝试用包内 ldid 补签…");
+            NSInteger n = [self resignToolchainAtRoot:self.installRoot progress:nil];
+            ok = [self shellRunsAtRoot:self.installRoot];
+            detail = n < 0 ? @"找不到可执行的 ldid" :
+                     (ok ? [NSString stringWithFormat:@"已补签 %ld 个二进制", (long)n]
+                         : @"补签后仍不能执行，请在工具链页重新展开");
+            SPLog(@"[!] 启动自修复：%@", detail);
+        }
+        [[NSUserDefaults standardUserDefaults] setBool:ok forKey:@"Workbench.toolchainShellOK"];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) completion(ok, detail);
+        });
+    });
+}
+
+#pragma mark - 诊断
+
+/// 工具链页用的诊断快照（主线程安全，只读文件系统）。
+- (NSDictionary *)diagnostics {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *root = self.installRoot ?: @"";
+    NSMutableDictionary *d = [NSMutableDictionary dictionary];
+    d[@"root"] = root;
+    d[@"writableRoot"] = self.writableRoot ?: @"";
+    d[@"installed"] = @(self.isInstalled);
+    d[@"version"] = self.installedVersion ?: @"";
+    d[@"bundledVersion"] = self.bundledVersion ?: @"";
+    d[@"freeGB"] = @([self freeSpaceGB]);
+    d[@"ldid"] = [self resigningLdidInRoot:root] ?: @"";
+
+    NSArray *tools = @[@"helpers/bash", @"bin/ldid", @"helpers/ldid", @"ollvm/bin/clang",
+                       @"theos-root/usr/bin/ldid", @"theos-root/usr/bin/make",
+                       @"helpers/perl", @"theos-root/usr/bin/perl", @"theos-full/bin/logos.pl",
+                       @"reverse/bin/mt-macho"];
+    NSMutableArray *rows = [NSMutableArray array];
+    for (NSString *rel in tools) {
+        NSString *p = [root stringByAppendingPathComponent:rel];
+        BOOL exists = [fm fileExistsAtPath:p];
+        NSDictionary *attr = exists ? [fm attributesOfItemAtPath:p error:NULL] : nil;
+        [rows addObject:@{@"path": rel,
+                          @"exists": @(exists),
+                          @"exec": @(exists && [fm isExecutableFileAtPath:p]),
+                          @"size": attr[NSFileSize] ?: @0}];
+    }
+    d[@"tools"] = rows;
+    d[@"shellOK"] = @([self shellRunsAtRoot:root]);
+
+    // SDK：同时报告目录和真正的版本号（Studio 的「编译 SDK」就用这份）。
+    NSMutableArray *sdks = [NSMutableArray array];
+    for (NSString *rel in @[@"theos-full/sdks", @"sdks", @"theos/sdks", @"theos-root/theos/sdks"]) {
+        NSString *dir = [root stringByAppendingPathComponent:rel];
+        for (NSString *name in [fm contentsOfDirectoryAtPath:dir error:NULL] ?: @[]) {
+            if (![name hasPrefix:@"iPhoneOS"] || ![name hasSuffix:@".sdk"]) continue;
+            BOOL good = [fm fileExistsAtPath:[[dir stringByAppendingPathComponent:name]
+                        stringByAppendingPathComponent:@"SDKSettings.json"]]
+                     || [fm fileExistsAtPath:[[dir stringByAppendingPathComponent:name]
+                        stringByAppendingPathComponent:@"SDKSettings.plist"]];
+            [sdks addObject:@{@"name": name, @"dir": rel, @"complete": @(good)}];
+        }
+    }
+    d[@"sdks"] = sdks;
+    return d;
 }
 
 #pragma mark - 状态
@@ -724,6 +1051,15 @@ static BOOL SPLinkStaysInside(NSString *destination, NSString *target, NSString 
     [fm createDirectoryAtPath:[dst stringByDeletingLastPathComponent]
   withIntermediateDirectories:YES attributes:nil error:&err];
     if (err) return err;
+
+    // **空间预检必须在删除旧工具链之前**：解包要 1.2GB 以上，空间不够时写到
+    // 一半会失败/截断，而旧目录已经被删掉，用户就从「能跑」变成「全废」。
+    double freeGB = [self freeSpaceGB];
+    if (freeGB >= 0 && freeGB < 1.2) {
+        return SPError(SPErrorCodeIO, [NSString stringWithFormat:
+            @"可用空间只有 %.1f GB，展开工具链至少需要 1.2 GB。请先清理空间再重试（未改动现有工具链）。",
+            freeGB]);
+    }
     [fm removeItemAtPath:dst error:NULL];
     if (![fm createDirectoryAtPath:dst withIntermediateDirectories:YES attributes:nil error:&err]) return err;
 
@@ -840,6 +1176,21 @@ static BOOL SPLinkStaysInside(NSString *destination, NSString *target, NSString 
     }
     SPLog(@"工具链展开完成：bin %lu 个，已 chmod 755，复制失败 %lu 个",
           (unsigned long)fixed, (unsigned long)failedCopies);
+
+    // **补签**：CI 打的 ad-hoc 签名在设备上不一定能 exec（errno 85 EBADEXEC），
+    // 表现就是「shell 明明在、posix_spawn 却一直失败」，所有构建与版本探测全废。
+    // 用包内 bin/ldid（TrollStore 安装时签过名，一定能跑）给解出来的二进制重签一遍。
+    if (progress) progress(0.96, @"修复工具链签名");
+    NSInteger resigned = [self resignToolchainAtRoot:dst progress:progress];
+    if (resigned < 0) SPLog(@"[!] 工具链补签未执行（ldid 不可用），子进程可能无法启动");
+    if (progress) progress(0.985, @"验证 shell 可执行");
+    BOOL shellOK = [self shellRunsAtRoot:dst];
+    [[NSUserDefaults standardUserDefaults] setBool:shellOK forKey:@"Workbench.toolchainShellOK"];
+    if (!shellOK) {
+        SPLog(@"[!] 工具链 shell 自检失败：解出来的 bash 仍然不能执行（见上一条的 rc）");
+    } else {
+        SPLog(@"工具链 shell 自检通过");
+    }
 
     // 写标记前先验收：关键文件不全就不要说装好了。
     // 否则用户看到「已就绪」，编译时才发现缺 clang/ld64/logos.pl。
@@ -965,6 +1316,21 @@ static BOOL SPLinkStaysInside(NSString *destination, NSString *target, NSString 
         }
     }
     if (fixed > 0) [repairs addObject:[NSString stringWithFormat:@"恢复可执行位 %ld 个", (long)fixed]];
+
+    // ①.5 文件在、执行位在，但 exec 报 EBADEXEC（签名缺失或解包被截断）
+    // —— 用包内 ldid 补签，并真跑一次 shell 验证；不通过就明确提示重新展开。
+    {
+        if (![self shellRunsAtRoot:root]) {
+            NSInteger signedCount = [self resignToolchainAtRoot:root progress:nil];
+            if ([self shellRunsAtRoot:root]) {
+                [repairs addObject:@"补签工具链（shell 恢复可执行）"];
+            } else if (signedCount < 0) {
+                [repairs addObject:@"shell 不能执行：找不到可执行的 ldid"];
+            } else {
+                [repairs addObject:@"shell 仍不能执行（已补签），建议重新展开工具链"];
+            }
+        }
+    }
 
     // ② theos-full 缺 makefiles（平铺布局打包后常见）
     NSString *tf = [root stringByAppendingPathComponent:@"theos-full"];

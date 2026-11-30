@@ -794,6 +794,13 @@ static void TMCMarkStartup(NSString *stage) {
 - (BOOL)finishLaunching:(NSDictionary *)options {
     TMCMarkStartup(@"finishLaunching 开始");
     TMCBundleAudit();
+    // 启动后后台确认工具链**真的能执行**：老版本装好的工具链不会重新展开，
+    // 升级后仍可能是「文件在、exec 报 EBADEXEC」，这里自动用包内 ldid 补签一次。
+    if ([[SPToolchainInstaller shared] isInstalled]) {
+        [[SPToolchainInstaller shared] ensureExecutableWithCompletion:^(BOOL ok, NSString *detail) {
+            if (!ok) TMCMarkStartup([@"工具链不可执行: " stringByAppendingString:detail ?: @""]);
+        }];
+    }
     [DXRemoteService shared];
     TFAINotificationsRegister();[NSNotificationCenter.defaultCenter addObserver:self selector:@selector(openBuildQueueFromNotification:) name:@"TFAIOpenBuildQueue" object:nil];
     [NSUserDefaults.standardUserDefaults registerDefaults:@{@"StudioTheme":@1, @"StudioFont":@14, @"StudioSDKVersion":@"16.5", @"StudioDeploymentTarget":@"15.0"}];
@@ -802,13 +809,9 @@ static void TMCMarkStartup(NSString *stage) {
     {
         NSUserDefaults *u = NSUserDefaults.standardUserDefaults;
         NSString *cur = [u objectForKey:@"StudioSDKVersion"];
-        NSString *sdkDir = [[[SPToolchainInstaller shared] theosPath] stringByAppendingPathComponent:@"sdks"];
-        NSArray *items = [NSFileManager.defaultManager contentsOfDirectoryAtPath:sdkDir error:NULL];
-        NSMutableArray<NSString *> *vers = [NSMutableArray array];
-        for (NSString *n in items) {
-            if ([n hasPrefix:@"iPhoneOS"] && [n hasSuffix:@".sdk"])
-                [vers addObject:[n substringWithRange:NSMakeRange(8, n.length - 12)]];
-        }
+        // 用 SDKResources 的统一探测（theos-full/sdks、theos/sdks、旧包内目录），
+        // 不再只看 theosPath/sdks —— 内置工具链的 SDK 实际在 theos-full/sdks。
+        NSArray<NSString *> *vers = TMCAvailableSDKVersions();
         if (vers.count && (!cur.length || ![vers containsObject:cur])) {
             NSArray *sorted = [vers sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
                 return [a compare:b options:NSNumericSearch];

@@ -275,20 +275,18 @@ didFinishDownloadingToURL:(NSURL *)location {
     }
     if (ok) {
         // 下载回来的二进制是未签名的：iOS 上 dyld/AMFI 会直接在 posix_spawn 时杀掉，
-        // 表现为「命令找不到 / 立即退出 / 137」。用包内 ldid 以 ad-hoc 签名补上
-        // （entitlement 为空，天然不高于主 App），dyld 才会接受。
-        NSString *ldid = [SPUtil findExecutable:@[@"ldid"] searchDirs:@[
-            [SPToolchainInstaller shared].binDir,
-            [[SPToolchainInstaller shared].installRoot stringByAppendingPathComponent:@"theos-root/usr/bin"],
-            [SPToolchainInstaller shared].installRoot,
-            @"/var/jb/usr/bin", @"/usr/bin", @"/bin"]];
-        if (ldid.length && !isSDK) {
-            NSString *cmd = [NSString stringWithFormat:
-                @"find %@ -type f -perm -u+x -print0 2>/dev/null | "
-                 "xargs -0 -n1 %@ -S >/dev/null 2>&1 || true",
-                [SPUtil shellQuote:dir], [SPUtil shellQuote:ldid]];
-            [SPSession runSyncShell:cmd environment:@{} cwd:NSTemporaryDirectory() timeout:300];
-            SPLog(@"已用 ldid 补签组件：%@", dir.lastPathComponent);
+        // 表现为「命令找不到 / 立即退出 / 137」。用包内 ldid 补 ad-hoc 签名。
+        //
+        // **不能走 runSyncShell**：那条路要先起 sh，而工具链的 shell 本身就可能
+        // 因为签名问题跑不起来 —— 补签就会静默失败（`|| true` 还把它吞掉了）。
+        // 这里直接走 installer 的进程内补签（posix_spawn ldid，不经过 shell）。
+        if (!isSDK) {
+            NSInteger signedCount = [[SPToolchainInstaller shared] resignMachOsUnderPath:dir progress:nil];
+            if (signedCount < 0) {
+                SPLog(@"[!] 组件补签不可用（ldid 跑不起来）：%@", dir.lastPathComponent);
+            } else {
+                SPLog(@"已用 ldid 补签组件 %ld 个：%@", (long)signedCount, dir.lastPathComponent);
+            }
         }
         // SDK 组件解到 installRoot 顶层，不能写 .installed（会污染全局安装状态），
         // 也不需要给 bin/sbin/libexec 补执行位。

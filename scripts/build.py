@@ -181,7 +181,7 @@ info = {
     'CFBundleExecutable': 'Workbench', 'CFBundleIdentifier': args.bundle_id,
     'CFBundleName': 'Workbench', 'CFBundleDisplayName': 'Workbench',
     'CFBundleDevelopmentRegion': 'zh-Hans', 'CFBundleLocalizations': ['zh-Hans', 'en'],
-    'NSCameraUsageDescription': '拍摄照片用于项目文件、截图记录与问题反馈。', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.4.48', 'CFBundleVersion': '353', 'WorkbenchEdition': 'opensource',
+    'NSCameraUsageDescription': '拍摄照片用于项目文件、截图记录与问题反馈。', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.4.49', 'CFBundleVersion': '354', 'WorkbenchEdition': 'opensource',
     'CFBundleDocumentTypes': [{'CFBundleTypeName':'Workbench Files','CFBundleTypeRole':'Editor','LSHandlerRank':'Alternate','LSItemContentTypes':['public.data','public.archive','public.source-code']}],
     'CFBundleURLTypes': [{'CFBundleURLName':'Workbench Incoming','CFBundleURLSchemes':['workbench', 'workbench']}],
     'BGTaskSchedulerPermittedIdentifiers': ['com.HuQing.Workbench.ai.processing'],
@@ -329,6 +329,29 @@ if _jit_src.is_file():
         _helper_flags=['--entitlements',str(_resolve_entitlements())]
     subprocess.run(['codesign', '--force', '--sign', args.identity, *_helper_flags, str(_helper)], check=True)
     print('JIT helper: ' + str(_helper))
+
+# 包内 ldid：工具链展开到 Documents 后，里面的二进制带着 CI 打的 ad-hoc 签名，
+# 在设备上不一定能 exec（errno 85 EBADEXEC）。TrollStore 安装时会给**整个 bundle**
+# 用 ldid 重新签名，所以把 ldid 本身放进 app/bin/ldid 就能拿到一个「一定能跑」的签名器，
+# 首启展开后再用它给工具链补签 —— 否则就是「ldid 跑不起来 → 谁也签不了」的鸡生蛋。
+_ldid_candidates = [
+    app / 'bin' / 'ldid',
+    app / 'Toolchain' / 'helpers' / 'ldid',
+    app / 'Toolchain' / 'theos-root' / 'usr' / 'bin' / 'ldid',
+    app / 'Toolchain' / 'usr' / 'bin' / 'ldid',
+]
+_ldid_src = next((p for p in _ldid_candidates[1:] if p.is_file()), None)
+if _ldid_src is not None:
+    _ldid_dst = app / 'bin' / 'ldid'
+    _ldid_dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(_ldid_src, _ldid_dst)
+    _ldid_dst.chmod(0o755)
+    # 不在这里签名：上游 ldid 是 ldid 自己签的，TrollStore 的 `ldid -s` 遇到它会命中
+    # sputn 断言（安装返回 175）。下一步 strip_macho_signatures 会把它清成未签名，
+    # 由 TrollStore 安装时统一签。
+    print('Bundled ldid: ' + str(_ldid_dst) + ' (%.1f MB)' % (_ldid_dst.stat().st_size / 1048576.0))
+else:
+    print('warn: BundledToolchain 里没有 ldid，工具链解包后无法补签')
 # Share Extension passes copied files through an explicitly entitled App Group.
 # Re-signing must preserve matching group rights in both provisioning profiles.
 share = app / 'PlugIns/WorkbenchShare.appex'

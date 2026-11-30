@@ -12,6 +12,7 @@
 
 @interface WBTheosToolsListController : UITableViewController
 @property (nonatomic, strong) NSArray<SPComponentInfo *> *items;
+@property (nonatomic, strong) NSDictionary *diagnostics;
 @property (nonatomic, assign) BOOL busy;
 - (void)reload;
 - (void)refreshAll;
@@ -124,8 +125,9 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
     [super viewDidLoad];
     self.title = @"Theos 工具链";
     self.tableView.backgroundColor = UIColor.systemGroupedBackgroundColor;
-    self.tableView.backgroundColor = UIColor.systemGroupedBackgroundColor;
-    self.tableView.rowHeight = 64;
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 60;
+
     UIBarButtonItem *refresh = [[UIBarButtonItem alloc]
         initWithBarButtonSystemItem:UIBarButtonSystemItemRefresh
                              target:self action:@selector(refreshAll)];
@@ -144,21 +146,21 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         [[SPToolchainDownloader shared] reload];
         NSArray *list = [[SPToolchainDownloader shared] components];
+        NSDictionary *diag = [[SPToolchainInstaller shared] diagnostics];
         dispatch_async(dispatch_get_main_queue(), ^{
             self.items = list;
+            self.diagnostics = diag;
             self.busy = NO;
             [self.tableView reloadData];
         });
     });
 }
 
-/// 刷新按钮：重新扫组件 + 强制重探版本。
 - (void)refreshAll {
     [self reload];
     [self refreshVersions];
 }
 
-/// 重新探测版本（点刷新按钮时强制刷新）。
 - (void)refreshVersions {
     __weak typeof(self) weakSelf = self;
     WBVersionProbe(YES, ^{
@@ -166,30 +168,40 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
     });
 }
 
-#pragma mark - 数据
+#pragma mark - 数据源
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 3;
-}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return 1;
-    if (section == 2) return WBInstalledVersions().count;
-    return self.items.count;
+    if (section == 1) return [self.diagnostics[@"tools"] count];
+    if (section == 2) return self.items.count;
+    return WBInstalledVersions().count;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    if (section == 0) return @"安装位置";
-    if (section == 2) return @"当前版本";
-    return @"可安装组件";
+    if (section == 0) return @"状态";
+    if (section == 1) return @"关键可执行文件";
+    if (section == 2) return @"可安装组件";
+    return @"版本探测";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) {
-        return @"工具链解包在应用沙盒内，随 App 卸载删除。构建时通过 PATH 注入，不修改系统目录。";
+        return @"工具链解包在应用沙盒内，随 App 卸载删除。构建时通过 PATH 注入，不修改系统目录。"
+               @"「需要修复」通常是解包被截断或二进制丢失签名（执行时报 EBADEXEC）——点右上角扳手补签/重装。";
     }
-    return @"构建只需「Theos 基础」一项；OLLVM / 逆向工具按需下载，SDK 17 与 26 仅在项目选择对应版本时需要。";
+    if (section == 1) {
+        return @"这里直接看文件系统的结论：文件在不在、有没有执行位、多大。"
+               @"「文件在但不可执行」几乎都是签名问题，构建会以「退出码 -1 / 耗时 0 秒」失败。";
+    }
+    if (section == 2) {
+        return @"构建只需「Theos 基础」一项；OLLVM / 逆向工具按需下载，SDK 17 与 26 仅在项目选择对应版本时需要。";
+    }
+    return @"版本由各工具自己 --version 输出；「已安装（版本读取失败）」表示二进制在、但执行没返回内容。";
 }
+
+#pragma mark - 渲染
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     static NSString *cid = @"WBTheosCell";
@@ -198,42 +210,91 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
     }
     cell.textLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
+    cell.textLabel.textColor = UIColor.labelColor;
     cell.detailTextLabel.font = [UIFont systemFontOfSize:12];
     cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+    cell.detailTextLabel.numberOfLines = 0;
     cell.accessoryView = nil;
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
 
-    if (indexPath.section == 2) {
-        NSArray<NSArray<NSString *> *> *versions = WBInstalledVersions();
-        if (indexPath.row >= (NSInteger)versions.count) return cell;
-        NSArray<NSString *> *row = versions[(NSUInteger)indexPath.row];
-        cell.textLabel.text = row[0];
-        cell.detailTextLabel.text = row[1];
-        cell.detailTextLabel.numberOfLines = 2;
-        cell.imageView.image = [UIImage systemImageNamed:@"number.circle"];
-        BOOL detected = ![row[1] isEqualToString:@"未安装"] && ![row[1] isEqualToString:@"检测中…"];
-        cell.imageView.tintColor = detected ? UIColor.systemGreenColor : UIColor.systemOrangeColor;
-        return cell;
-    }
-    if (indexPath.section == 0) {
-        SPToolchainInstaller *inst = [SPToolchainInstaller shared];
-        cell.textLabel.text = inst.isInstalled ? @"已安装" : (inst.hasBundledToolchain ? @"待安装" : @"未安装");
-        cell.detailTextLabel.text = inst.isInstalled ? inst.installRoot : @"点此安装内置工具链";
-        cell.textLabel.textColor = inst.isInstalled ? UIColor.labelColor : UIColor.systemOrangeColor;
-        cell.imageView.image = [UIImage systemImageNamed:@"wrench.and.screwdriver.fill"];
-        cell.imageView.tintColor = inst.isInstalled ? UIColor.systemGreenColor : UIColor.systemOrangeColor;
-        cell.selectionStyle = inst.isInstalled ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
-        return cell;
-    }
+    if (indexPath.section == 0) return [self statusCell:cell];
+    if (indexPath.section == 1) return [self toolCell:cell row:indexPath.row];
+    if (indexPath.section == 3) return [self versionCell:cell row:indexPath.row];
+    return [self componentCell:cell row:indexPath.row];
+}
 
-    if (indexPath.row >= (NSInteger)self.items.count) return cell;
-    SPComponentInfo *info = self.items[indexPath.row];
-    cell.textLabel.text = info.title;
-    cell.detailTextLabel.text = info.detail;
+- (UITableViewCell *)statusCell:(UITableViewCell *)cell {
+    NSDictionary *d = self.diagnostics ?: @{};
+    BOOL installed = [d[@"installed"] boolValue];
+    BOOL shellOK = [d[@"shellOK"] boolValue];
+    NSString *state = !installed ? @"未安装" : (shellOK ? @"已就绪" : @"需要修复");
+    UIColor *color = !installed ? UIColor.systemOrangeColor
+                                : (shellOK ? UIColor.systemGreenColor : UIColor.systemRedColor);
+    NSString *version = d[@"version"] ?: @"";
+    double freeGB = [d[@"freeGB"] doubleValue];
+    NSString *detail = [NSString stringWithFormat:@"%@%@可用空间 %.1f GB",
+                        version.length ? [NSString stringWithFormat:@"版本 %@ · ", version] : @"",
+                        freeGB >= 0 ? @"" : @"未知 · ", freeGB];
+    if (freeGB < 0) detail = version.length ? [NSString stringWithFormat:@"版本 %@", version] : @"";
+    cell.textLabel.text = state;
+    cell.textLabel.textColor = color;
+    cell.textLabel.font = [UIFont systemFontOfSize:20 weight:UIFontWeightSemibold];
+    cell.detailTextLabel.text = detail;
+    cell.imageView.image = [UIImage systemImageNamed:shellOK ? @"checkmark.seal.fill" : @"exclamationmark.triangle.fill"];
+    cell.imageView.tintColor = color;
+    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    return cell;
+}
+
+- (UITableViewCell *)toolCell:(UITableViewCell *)cell row:(NSInteger)row {
+    NSArray *tools = self.diagnostics[@"tools"];
+    if (row < 0 || row >= (NSInteger)tools.count) return cell;
+    NSDictionary *t = tools[(NSUInteger)row];
+    NSString *name = [t[@"path"] lastPathComponent];
+    NSString *path = t[@"path"] ?: @"";
+    BOOL exists = [t[@"exists"] boolValue];
+    BOOL exec = [t[@"exec"] boolValue];
+    long long size = [t[@"size"] longLongValue];
+    cell.textLabel.text = name;
     cell.textLabel.textColor = UIColor.labelColor;
+    if (!exists) {
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"缺失 · %@", path];
+        cell.imageView.image = [UIImage systemImageNamed:@"xmark.octagon.fill"];
+        cell.imageView.tintColor = UIColor.systemRedColor;
+    } else if (!exec) {
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"文件在但不可执行 · %.1f MB · %@", size / 1048576.0, path];
+        cell.imageView.image = [UIImage systemImageNamed:@"exclamationmark.triangle.fill"];
+        cell.imageView.tintColor = UIColor.systemOrangeColor;
+    } else {
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"可执行 · %.1f MB · %@", size / 1048576.0, path];
+        cell.imageView.image = [UIImage systemImageNamed:@"checkmark.circle.fill"];
+        cell.imageView.tintColor = UIColor.systemGreenColor;
+    }
+    return cell;
+}
+
+- (UITableViewCell *)versionCell:(UITableViewCell *)cell row:(NSInteger)row {
+    NSArray<NSArray<NSString *> *> *versions = WBInstalledVersions();
+    if (row < 0 || row >= (NSInteger)versions.count) return cell;
+    NSArray<NSString *> *line = versions[(NSUInteger)row];
+    cell.textLabel.text = line[0];
+    cell.detailTextLabel.text = line[1];
+    cell.imageView.image = [UIImage systemImageNamed:@"number.circle"];
+    BOOL detected = ![line[1] isEqualToString:@"未安装"] && ![line[1] isEqualToString:@"检测中…"];
+    cell.imageView.tintColor = detected ? UIColor.systemGreenColor : UIColor.systemOrangeColor;
+    return cell;
+}
+
+- (UITableViewCell *)componentCell:(UITableViewCell *)cell row:(NSInteger)row {
+    if (row < 0 || row >= (NSInteger)self.items.count) return cell;
+    SPComponentInfo *info = self.items[(NSUInteger)row];
+    cell.textLabel.text = info.title;
+    cell.textLabel.textColor = UIColor.labelColor;
+    cell.detailTextLabel.text = info.detail;
     cell.imageView.image = [UIImage systemImageNamed:info.symbol];
     cell.imageView.tintColor = UIColor.systemBlueColor;
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-
     UILabel *badge = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 76, 28)];
     badge.textAlignment = NSTextAlignmentRight;
     badge.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
@@ -255,19 +316,113 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
     if (self.busy) return;
 
     if (indexPath.section == 0) {
-        SPToolchainInstaller *inst = [SPToolchainInstaller shared];
-        if (inst.isInstalled) return;
-        [self confirmInstall];
+        [self showToolchainActions];
         return;
     }
-
+    if (indexPath.section == 1) {
+        NSArray *tools = self.diagnostics[@"tools"];
+        if (indexPath.row < (NSInteger)tools.count) {
+            NSString *rel = tools[(NSUInteger)indexPath.row][@"path"];
+            UIPasteboard.generalPasteboard.string = [[[SPToolchainInstaller shared] installRoot]
+                                                     stringByAppendingPathComponent:rel ?: @""];
+        }
+        return;
+    }
+    if (indexPath.section == 3) return;
     if (indexPath.row >= (NSInteger)self.items.count) return;
-    SPComponentInfo *info = self.items[indexPath.row];
-    if (info.isInstalled) {
-        [self confirmRemove:info];
-        return;
+    SPComponentInfo *info = self.items[(NSUInteger)indexPath.row];
+    if (info.isInstalled) [self confirmRemove:info];
+    else [self download:info];
+}
+
+/// 状态卡：重新展开 / 补签 / 复制诊断。
+- (void)showToolchainActions {
+    SPToolchainInstaller *inst = [SPToolchainInstaller shared];
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"工具链操作"
+                                                                  message:inst.isInstalled ? inst.installRoot : @"工具链尚未展开"
+                                                           preferredStyle:UIAlertControllerStyleActionSheet];
+    if (inst.isInstalled) {
+        [sheet addAction:[UIAlertAction actionWithTitle:@"重新展开（删除后重装）" style:UIAlertActionStyleDestructive
+                                                handler:^(UIAlertAction *a) { [self reinstallToolchain]; }]];
+        [sheet addAction:[UIAlertAction actionWithTitle:@"只补签（保留文件）" style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *a) { [self resignOnly]; }]];
+        [sheet addAction:[UIAlertAction actionWithTitle:@"复制诊断信息" style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *a) {
+            UIPasteboard.generalPasteboard.string = [self diagnosticsText];
+        }]];
+    } else {
+        [sheet addAction:[UIAlertAction actionWithTitle:@"展开内置工具链" style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *a) { [self confirmInstall]; }]];
     }
-    [self download:info];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = self.view;
+    sheet.popoverPresentationController.sourceRect = [self.tableView rectForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (NSString *)diagnosticsText {
+    NSDictionary *d = self.diagnostics ?: @{};
+    NSMutableString *s = [NSMutableString string];
+    [s appendFormat:@"root=%@\n", d[@"root"] ?: @""];
+    [s appendFormat:@"installed=%@ version=%@ bundled=%@\n", d[@"installed"], d[@"version"], d[@"bundledVersion"]];
+    [s appendFormat:@"shellOK=%@ ldid=%@ freeGB=%@\n", d[@"shellOK"], d[@"ldid"], d[@"freeGB"]];
+    for (NSDictionary *t in d[@"tools"] ?: @[]) {
+        [s appendFormat:@"%@ exists=%@ exec=%@ size=%@\n", t[@"path"], t[@"exists"], t[@"exec"], t[@"size"]];
+    }
+    for (NSDictionary *sdk in d[@"sdks"] ?: @[]) {
+        [s appendFormat:@"sdk %@ (%@) complete=%@\n", sdk[@"name"], sdk[@"dir"], sdk[@"complete"]];
+    }
+    return s;
+}
+
+- (void)resignOnly {
+    self.busy = YES;
+    SPToolchainInstaller *inst = [SPToolchainInstaller shared];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSInteger n = [inst resignToolchainAtRoot:inst.installRoot progress:nil];
+        BOOL shellOK = [inst shellRunsAtRoot:inst.installRoot];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.busy = NO;
+            [self reload];
+            NSString *msg = n < 0 ? @"找不到可执行的 ldid（包内 bin/ldid 也没有），无法补签。建议整包重新安装。"
+                                  : [NSString stringWithFormat:@"已补签 %ld 个文件；shell %@。",
+                                     (long)n, shellOK ? @"可执行" : @"仍不可执行"];
+            UIAlertController *a = [UIAlertController alertControllerWithTitle:shellOK ? @"补签完成" : @"补签未解决"
+                                                                      message:msg
+                                                               preferredStyle:UIAlertControllerStyleAlert];
+            [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+            [self presentViewController:a animated:YES completion:nil];
+        });
+    });
+}
+
+- (void)reinstallToolchain {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"重新展开工具链"
+                                                              message:@"会删除 Documents/Workbench/Toolchain 后重新解包（约 1.2GB 空间、1–2 分钟）。项目与设置不受影响。"
+                                                       preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"重新展开" style:UIAlertActionStyleDestructive
+                                        handler:^(UIAlertAction *act) {
+        self.busy = YES;
+        [[SPToolchainInstaller shared] reinstallWithProgress:^(CGFloat f, NSString *status) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.title = [NSString stringWithFormat:@"%@ %.0f%%", status ?: @"展开中", f * 100];
+            });
+        } completion:^(BOOL ok, NSError *error) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.busy = NO;
+                self.title = @"Theos 工具链";
+                [self reload];
+                if (!ok) {
+                    UIAlertController *e = [UIAlertController alertControllerWithTitle:@"展开失败"
+                        message:error.localizedDescription ?: @"未知错误" preferredStyle:UIAlertControllerStyleAlert];
+                    [e addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+                    [self presentViewController:e animated:YES completion:nil];
+                }
+            });
+        }];
+    }]];
+    [self presentViewController:a animated:YES completion:nil];
 }
 
 - (void)runSelfHeal {
@@ -306,7 +461,7 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
     self.busy = YES;
     [inst installWithProgress:^(CGFloat fraction, NSString *status) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            self.title = [NSString stringWithFormat:@"安装中 %.0f%%", fraction * 100];
+            self.title = [NSString stringWithFormat:@"%@ %.0f%%", status ?: @"安装中", fraction * 100];
         });
     } completion:^(BOOL ok, NSError *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -351,8 +506,6 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
         message:[NSString stringWithFormat:@"确定移除「%@」？删除后需要重新下载。", info.title]
         preferredStyle:UIAlertControllerStyleActionSheet];
     [a addAction:[UIAlertAction actionWithTitle:@"移除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *act) {
-        // downloader 有 remove:，之前 UI 却说「暂不支持」，两边不一致。
-        // SDK 只会删自己的 sdks/iPhoneOS*.sdk，不会动工具链根目录。
         [[SPToolchainDownloader shared] remove:info.component];
         [self reload];
     }]];

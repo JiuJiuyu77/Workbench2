@@ -580,13 +580,24 @@ static BOOL SPFileLooksLikeScript(NSString *path) {
 
 + (NSString *)resolveShell {
     static NSString *cached;
-    static dispatch_once_t once;
+    static NSLock *lock;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ lock = [NSLock new]; });
+
+    [lock lock];
     // 缓存值失效（App 更新后路径变了、或被清理）时重新解析
     if (cached.length && ![NSFileManager.defaultManager isExecutableFileAtPath:cached]) {
         cached = nil;
-        once = 0;
     }
-    dispatch_once(&once, ^{
+    // 没找到时不要把「每次 spawn 都全盘扫一遍」变成常态：2 秒内只扫一次。
+    static NSTimeInterval lastScan = 0;
+    BOOL mayScan = YES;
+    if (!cached.length && lastScan > 0 &&
+        [NSDate timeIntervalSinceReferenceDate] - lastScan < 2.0) {
+        mayScan = NO;
+    }
+    if (!cached.length && mayScan) {
+        lastScan = [NSDate timeIntervalSinceReferenceDate];
         NSFileManager *fm = NSFileManager.defaultManager;
         NSMutableArray<NSString *> *cands = [NSMutableArray array];
 
@@ -598,7 +609,6 @@ static BOOL SPFileLooksLikeScript(NSString *path) {
         [cands addObject:[bundle stringByAppendingPathComponent:@"helpers/sh"]];
         [cands addObject:[bundle stringByAppendingPathComponent:@"Toolchain/helpers/bash"]];
         [cands addObject:[bundle stringByAppendingPathComponent:@"Toolchain/helpers/sh"]];
-        // 也看 theos-root 下的 bin（有些包把 sh 放这里）
         [cands addObject:[bundle stringByAppendingPathComponent:@"theos-root/usr/bin/bash"]];
 
         // 工具链安装目录
@@ -611,7 +621,6 @@ static BOOL SPFileLooksLikeScript(NSString *path) {
         [cands addObject:[root stringByAppendingPathComponent:@"usr/bin/sh"]];
         [cands addObject:[root stringByAppendingPathComponent:@"theos-root/usr/bin/bash"]];
         [cands addObject:[root stringByAppendingPathComponent:@"theos-root/bin/bash"]];
-        [cands addObject:[root stringByAppendingPathComponent:@"usr/bin/bash"]];
         [cands addObject:[root stringByAppendingPathComponent:@"ios-tools/usr/bin/bash"]];
         [cands addObject:[root stringByAppendingPathComponent:@"ios-tools/bin/bash"]];
 
@@ -623,16 +632,19 @@ static BOOL SPFileLooksLikeScript(NSString *path) {
         for (NSString *c in cands) {
             if ([SPSession validateShellCandidate:c]) { cached = c; break; }
         }
-        // 找不到任何包内 shell 时不要把这个兜底值缓存下来：
-        // 曾经出现过首次调用发生在工具链还没落盘时，于是 /bin/sh 被永久缓存，
-        // 之后所有子进程都在沙盒里 spawn 失败（表现就是「构建起不来」）。
+        // **不能用 dispatch_once 记住「没找到」**：首次调用常常发生在工具链还没
+        // 展开的时候，once 一旦执行完，之后即使 bash 已经落盘也永远不会再扫，
+        // 整个进程都回退 /bin/sh（沙盒里不存在 → 每次构建都 ENOENT）。
+        // 现在按「没找到就下次再扫」处理，只缓存成功的路径。
         if (!cached) {
-            SPLog(@"[!] 没有找到可用的包内 shell，本次回退 /bin/sh（不缓存）");
+            SPLog(@"[!] 没有找到可用的包内 shell，本次回退 /bin/sh（不缓存，下次重扫）");
         } else {
             SPLog(@"使用 shell：%@", cached);
         }
-    });
-    return cached.length ? cached : @"/bin/sh";
+    }
+    NSString *result = cached.length ? cached : @"/bin/sh";
+    [lock unlock];
+    return result;
 }
 
 - (int)runShell:(NSString *)script {

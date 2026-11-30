@@ -5,6 +5,7 @@
 #import "SPToolchain.h"
 #import "SPCompat.h"
 #import "SPToolchainInstaller.h"
+#import "SDKResources.h"
 
 static NSString *const kDefaultsHomeRoot = @"Workbench.homeRoot";
 static NSString *const kDefaultsReinRoot = @"Workbench.reinRoot";
@@ -543,13 +544,17 @@ static NSString *const kMarks[] = {@"✓", @"✗"};
     return dirs;
 }
 
-/// SDK 是否完整可用：SDKSettings.json + usr/include 缺一不可。
-/// 缺 usr/include 时 clang 连 stdio.h 都找不到，编译必然失败。
+/// SDK 是否可用：只认 SDKSettings.json / SDKSettings.plist。
+///
+/// 以前还要求 usr/include 存在，但不同版本 SDK 的头文件布局不同
+/// （很多是指向 InsideSDK 的软链，甚至没有这个目录），结果自检说「完整」、
+/// 这里说「不完整」，界面一会儿「已安装」一会儿「未找到 SDK」。
+/// 判据必须和 SPToolchainInstaller 的自检保持一致。
 - (BOOL)sdkDirectoryIsComplete:(NSString *)sdkPath {
     if (!sdkPath.length) return NO;
     NSFileManager *fm = NSFileManager.defaultManager;
-    if (![fm fileExistsAtPath:[sdkPath stringByAppendingPathComponent:@"SDKSettings.json"]]) return NO;
-    return [fm fileExistsAtPath:[sdkPath stringByAppendingPathComponent:@"usr/include"]];
+    if ([fm fileExistsAtPath:[sdkPath stringByAppendingPathComponent:@"SDKSettings.json"]]) return YES;
+    return [fm fileExistsAtPath:[sdkPath stringByAppendingPathComponent:@"SDKSettings.plist"]];
 }
 
 - (NSArray<NSString *> *)availableSDKs {
@@ -637,6 +642,13 @@ static NSString *const kMarks[] = {@"✓", @"✗"};
 
 - (SPToolchainProfile *)localProfileWithSDK:(NSString *)sdkName error:(NSError **)error {
     [self rescan];
+    // 没显式指定就按「默认构建设置 → 编译 SDK」。以前所有入口都传 nil，
+    // 这里一律取最高版本，界面上选的 SDK 等于摆设。
+    if (!sdkName.length) {
+        NSDictionary *settings = TMCSDKBuildSettings(@{}, NSUserDefaults.standardUserDefaults, NULL);
+        NSString *version = settings[@"sdkVersion"];
+        if (version.length) sdkName = [NSString stringWithFormat:@"iPhoneOS%@.sdk", version];
+    }
     SPToolchainProfile *p = [SPToolchainProfile new];
     p.target = SPBuildTargetDevice;
     p.name = @"本机";
@@ -655,7 +667,7 @@ static NSString *const kMarks[] = {@"✓", @"✗"};
     }
     if (!p.sdkPath) {
         if (error) *error = SPError(SPErrorCodeMissingToolchain,
-            @"没找到 iPhoneOS SDK。可从 Rein 的 sdks-store 复制，或在工具链页下载。");
+            @"没找到可用的 iPhoneOS SDK。请到「Theos 工具链」页查看状态并重新展开工具链，或导入 SDK。");
         return nil;
     }
     return p;
