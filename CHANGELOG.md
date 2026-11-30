@@ -1,3 +1,24 @@
+## 1.4.53 · Build358
+
+**包内布局下 Logos 脚本的 shebang 没法改 —— 把 $THEOS/bin 镜像到可写层**
+
+1.4.51/1.4.52 工具链在 App 包里（只读）。这也让之前的一项修复失效了：
+Theos 的 `bin/logos.pl`、`dm.pl` 等脚本 shebang 常见 `#!/usr/bin/perl`，
+沙盒里没有 `/usr/bin/perl`，exec 直接 ENOENT；原来的做法是在自检里把 shebang
+改写成工具链里 perl 的绝对路径 —— 但包内只读，写不进去，`.xm/.x` 工程会
+在 Logos 预处理这一步失败。
+
+1. **`writableTheosPath` 不再把 `bin` 做成软链**：改成真实目录，
+   脚本（`#!` 开头且 < 2 MB）复制一份到 `Documents/Workbench/Toolchain/theos-runtime/bin`，
+   其余文件仍是软链（不占空间）。复制出来的脚本可写，shebang 才能改。
+2. **自检 ⑩** 改为写入 $THEOS/bin 的这份副本，并且判定改成「看 shebang」而不是
+   「看 .pl 扩展名」（`logos`、`dm` 这类没扩展名的脚本同样处理）；
+   先做体积/魔数检查，避免把几十 MB 的二进制当字符串读。
+3. **覆盖层重建**：包路径变化（重装 App）后，旧覆盖层里的失效软链与旧脚本副本
+   会一起清掉（`sdks/` 保留，里面可能是用户下载的 SDK）。
+
+版本 1.4.53（358）。
+
 ## 1.4.52 · Build357
 
 **工具链回到 bundle 之后，把「Documents 可写」的旧假设全部清理干净**

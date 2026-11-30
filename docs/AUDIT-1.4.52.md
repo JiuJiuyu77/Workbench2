@@ -164,3 +164,29 @@ python3 scripts/lint_objc.py
    不能再靠「解包 + 补签」重复尝试。
 3. 清理旧副本后 `Documents/Workbench/Toolchain` 应只剩 `theos-runtime/`（可写覆盖层）
    与已下载组件；构建仍应正常。
+
+## 7. 补记（1.4.53）：包内只读让 shebang 修复失效
+
+`healChecksInRoot` 第 ⑩ 项原本的作用是：Theos 的 `bin/logos.pl`、`bin/dm.pl`
+等脚本 shebang 写死 `#!/usr/bin/perl`，沙盒里没有这个路径，exec 会直接 ENOENT
+（报错只有一句 cannot execute）。做法是找到工具链里真实的 perl，把 shebang 改成
+它的绝对路径。
+
+1.4.51 把工具链放进 bundle 后，`$THEOS` 是可写覆盖层
+（`Documents/Workbench/Toolchain/theos-runtime`），但覆盖层的 `bin` 是指向包内的
+**软链**——往软链里写等于往只读 bundle 写，修复必然失败。`.xm/.x` 工程会在
+Logos 预处理阶段直接失败，属于「构建起不来」的一种。
+
+**修复**
+
+1. `writableTheosPath`：`bin` 改为真实目录；`#!` 开头且 < 2 MB 的文件（脚本）
+   复制到覆盖层，其余仍软链到包内。脚本副本可写，shebang 才有意义。
+2. 第 ⑩ 项：目标改成 `$THEOS/bin`（覆盖层副本），判定从「扩展名 == pl」改成
+   「以 #! 开头」（`logos`、`dm` 这类无扩展名脚本同样处理），并且先做体积/魔数
+   检查，避免把大二进制读成字符串。
+3. 覆盖层重建时清掉除 `sdks/` 以外的旧内容：重装 App 后包路径变化，旧软链全部失效，
+   旧脚本副本里的 shebang 也指向旧路径，必须重建（`sdks/` 是用户下载的 SDK，保留）。
+
+验证方式（真机）：`Documents/Workbench/Toolchain/theos-runtime/bin/logos.pl` 存在且
+第一行是 `#!<bundle>/Toolchain/theos-root/usr/bin/perl`；构建 .xm 工程时 `make`
+不再报 `cannot execute`。

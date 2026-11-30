@@ -131,11 +131,79 @@ static NSString *const kInstalledVersionKey = @"Workbench.toolchainVersion";
 /// 只有 sdks 是真目录，下载的 SDK 直接落在这里。
 ///
 /// App 重装后包路径的 UUID 会变，旧链接会失效 —— 检测到 marker 不存在就重建。
+/// 文件是否像「文本脚本」（以 #! 开头、体积很小）。
+/// 只用来决定 theos-full/bin 里的东西是复制（可改 shebang）还是软链。
+static BOOL SPLooksLikeScript(NSString *path) {
+    NSDictionary *attr = [NSFileManager.defaultManager attributesOfItemAtPath:path error:NULL];
+    if (!attr || [attr[NSFileType] isEqual:NSFileTypeDirectory]) return NO;
+    if ([attr[NSFileSize] unsignedLongLongValue] > 2 * 1024 * 1024) return NO;
+    int fd = open(path.fileSystemRepresentation, O_RDONLY);
+    if (fd < 0) return NO;
+    char magic[2] = {0, 0};
+    ssize_t n = read(fd, magic, 2);
+    close(fd);
+    return n == 2 && magic[0] == '#' && magic[1] == '!';
+}
+
+/// 把 Theos 的 bin 目录「镜像」到可写层：
+///   · 脚本（logos.pl / dm.pl …）复制一份 —— 它们的 shebang 常常写死
+///     `#!/usr/bin/perl`，沙盒里没有这个路径，必须改写成本机 perl 的绝对路径；
+///     包内是只读的，只能改这份副本；
+///   · 其余文件仍然软链到包内，不占空间。
+- (NSString *)theosBinSource {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    for (NSString *rel in @[@"theos-full/bin", @"theos/bin", @"theos-root/theos/bin"]) {
+        NSString *p = [self.installRoot stringByAppendingPathComponent:rel];
+        if ([fm fileExistsAtPath:p]) return p;
+    }
+    return nil;
+}
+
+- (void)mirrorTheosBin:(NSString *)dst from:(NSString *)src {
+    if (!src.length) return;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    BOOL isDir = NO;
+    BOOL exists = [fm fileExistsAtPath:dst isDirectory:&isDir];
+    // 老版本把 bin 做成了软链：删掉重建，否则永远改不了 shebang。
+    if ([fm destinationOfSymbolicLinkAtPath:dst error:NULL].length || (exists && !isDir)) {
+        [fm removeItemAtPath:dst error:NULL];
+        exists = NO;
+    }
+    if (!exists) [fm createDirectoryAtPath:dst withIntermediateDirectories:YES attributes:nil error:NULL];
+    for (NSString *name in [fm contentsOfDirectoryAtPath:src error:NULL] ?: @[]) {
+        NSString *from = [src stringByAppendingPathComponent:name];
+        NSString *to = [dst stringByAppendingPathComponent:name];
+        if ([fm fileExistsAtPath:to]) continue;
+        // 软链也算「存在」对 fileExists 而言会跟随目标；这里再判一次链接
+        if ([fm destinationOfSymbolicLinkAtPath:to error:NULL].length) continue;
+        if (SPLooksLikeScript(from)) {
+            if ([fm copyItemAtPath:from toPath:to error:NULL]) {
+                [fm setAttributes:@{NSFilePosixPermissions: @(0755)} ofItemAtPath:to error:NULL];
+            }
+        } else {
+            [fm createSymbolicLinkAtPath:to withDestinationPath:from error:NULL];
+        }
+    }
+}
+
 - (NSString *)writableTheosPath {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *overlay = [self.writableRoot stringByAppendingPathComponent:@"theos-runtime"];
     NSString *marker = [overlay stringByAppendingPathComponent:@"makefiles/common.mk"];
-    if ([fm fileExistsAtPath:marker]) return overlay;
+    // bin 必须是真实目录（脚本副本），否则 shebang 改不了——
+    // 老覆盖层的 bin 是软链，这里检测到就重建一次。
+    NSString *binPath = [overlay stringByAppendingPathComponent:@"bin"];
+    BOOL binIsReal = NO;
+    if ([fm fileExistsAtPath:marker]) {
+        if ([fm destinationOfSymbolicLinkAtPath:binPath error:NULL].length) {
+            [fm removeItemAtPath:binPath error:NULL];
+        }
+        if ([fm fileExistsAtPath:binPath isDirectory:&binIsReal] && binIsReal
+            && [fm fileExistsAtPath:[overlay stringByAppendingPathComponent:@"sdks"]]) {
+            [self mirrorTheosBin:binPath from:[self theosBinSource]];
+            return overlay;
+        }
+    }
 
     NSString *bundled = self.bundledRoot;
     BOOL isDir = NO;
@@ -148,11 +216,24 @@ static NSString *const kInstalledVersionKey = @"Workbench.toolchainVersion";
     }
     if (!source.length) return nil;
 
+    // 重建覆盖层：旧内容（含上一版包路径的失效软链、旧脚本副本）必须清掉，
+    // 但 overlay/sdks 里可能有用户下载的 SDK，保留。
+    if (![fm fileExistsAtPath:marker]) {
+        for (NSString *name in [fm contentsOfDirectoryAtPath:overlay error:NULL] ?: @[]) {
+            if ([name isEqualToString:@"sdks"]) continue;
+            [fm removeItemAtPath:[overlay stringByAppendingPathComponent:name] error:NULL];
+        }
+    }
     [fm createDirectoryAtPath:overlay withIntermediateDirectories:YES attributes:nil error:NULL];
     for (NSString *name in [fm contentsOfDirectoryAtPath:source error:NULL] ?: @[]) {
         if ([name isEqualToString:@"sdks"]) continue;   // sdks 必须是真实目录
         NSString *linkPath = [overlay stringByAppendingPathComponent:name];
         NSString *target = [source stringByAppendingPathComponent:name];
+        if ([name isEqualToString:@"bin"]) {
+            // 脚本复制、其余软链，理由见 mirrorTheosBin:
+            [self mirrorTheosBin:linkPath from:target];
+            continue;
+        }
         NSString *existing = [fm destinationOfSymbolicLinkAtPath:linkPath error:NULL];
         if (existing.length) {
             if ([existing isEqualToString:target]) continue;
@@ -1647,11 +1728,16 @@ static BOOL SPMachOMagic(NSString *path) {
         if ([fm isExecutableFileAtPath:cand]) { perlPath = cand; break; }
     }
     NSInteger rebased = 0;
-    if (perlPath.length && !readOnly) {
-        NSString *bin = [self.theosPath stringByAppendingPathComponent:@"bin"];
+    // shebang 改的是 $THEOS/bin 里的**脚本副本**（mirrorTheosBin 复制到可写层），
+    // 所以包内只读并不影响这里；只有覆盖层没建起来（$THEOS 直接指向 bundle）才跳过。
+    NSString *theosBinPath = [[self theosPath] stringByAppendingPathComponent:@"bin"];
+    if (perlPath.length && theosBinPath.length && !SPIsInAppBundle(theosBinPath)) {
+        NSString *bin = theosBinPath;
         for (NSString *f in [fm contentsOfDirectoryAtPath:bin error:NULL] ?: @[]) {
-            if (![[f pathExtension] isEqualToString:@"pl"]) continue;
             NSString *fp = [bin stringByAppendingPathComponent:f];
+            // 用 shebang 判定而不是扩展名：有些脚本叫 `logos`、`dm`（没有 .pl）。
+            // 先做体积/魔数判断，避免把几十 MB 的二进制当字符串读进内存。
+            if (!SPLooksLikeScript(fp)) continue;
             NSString *txt = [NSString stringWithContentsOfFile:fp encoding:NSUTF8StringEncoding error:NULL];
             if (![txt hasPrefix:@"#!"]) continue;
             NSRange nl = [txt rangeOfString:@"\n"];
