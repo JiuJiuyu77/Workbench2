@@ -990,6 +990,42 @@ static BOOL SPLinkStaysInside(NSString *destination, NSString *target, NSString 
             [repairs addObject:@"没有 iOS SDK（需在「设置 → SDK」导入）"];
         }
     }
+    // ⑤ 旧版嵌套目录（1.4.34 及更早的坏包解成 Toolchain/Toolchain/…）
+    NSString *nested = [root stringByAppendingPathComponent:@"Toolchain"];
+    if ([fm fileExistsAtPath:[nested stringByAppendingPathComponent:@"theos-root"]]
+        && ![fm fileExistsAtPath:[root stringByAppendingPathComponent:@"theos-root"]]) {
+        NSInteger moved = 0;
+        for (NSString *x in [fm contentsOfDirectoryAtPath:nested error:NULL] ?: @[]) {
+            NSString *from = [nested stringByAppendingPathComponent:x];
+            NSString *to = [root stringByAppendingPathComponent:x];
+            if ([fm fileExistsAtPath:to]) continue;
+            if ([fm moveItemAtPath:from toPath:to error:NULL]) moved++;
+        }
+        [fm removeItemAtPath:nested error:NULL];
+        if (moved) [repairs addObject:[NSString stringWithFormat:@"解开旧版嵌套目录 %ld 项（回收约 550MB）", (long)moved]];
+    }
+
+    // ⑥ 悬空符号链接：目标被删后 find/ldid 会直接报错
+    NSInteger dangling = 0;
+    for (NSString *d in dirs) {
+        for (NSString *f in [fm contentsOfDirectoryAtPath:d error:NULL] ?: @[]) {
+            NSString *p = [d stringByAppendingPathComponent:f];
+            if (![fm destinationOfSymbolicLinkAtPath:p error:NULL]) continue;
+            if ([fm fileExistsAtPath:p]) continue;
+            if ([fm removeItemAtPath:p error:NULL]) dangling++;
+        }
+    }
+    if (dangling) [repairs addObject:[NSString stringWithFormat:@"清理悬空链接 %ld 个", (long)dangling]];
+
+    // ⑦ 关键入口点名：bash（子进程首选）与 perl（Theos 构建必需）
+    NSArray *musts = @[@"helpers/bash", @"helpers/perl", @"theos-root/usr/bin/perl"];
+    NSMutableArray *missing = [NSMutableArray array];
+    for (NSString *rel in musts) {
+        if (![fm isExecutableFileAtPath:[root stringByAppendingPathComponent:rel]])
+            [missing addObject:rel];
+    }
+    if (missing.count) [repairs addObject:[@"缺少 " stringByAppendingString:[missing componentsJoinedByString:@"/"]]];
+
     return repairs;
 }
 
@@ -997,6 +1033,13 @@ static BOOL SPLinkStaysInside(NSString *destination, NSString *target, NSString 
                   completion:(SPSelfHealCompletion)completion {
     NSMutableArray<NSString *> *repairs = [NSMutableArray array];
     void (^finish)(BOOL, NSError *) = ^(BOOL ok, NSError *err) {
+        NSString *line = [NSString stringWithFormat:@"%@ %@ %@\n",
+                          [NSDate date], ok ? @"OK" : @"FAIL",
+                          repairs.count ? [repairs componentsJoinedByString:@"；"] : (err.localizedDescription ?: @"无问题")];
+        NSString *log = [[self.installRoot stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"selfheal.log"];
+        NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:log];
+        if (!fh) { [[NSFileManager defaultManager] createFileAtPath:log contents:nil attributes:nil]; fh = [NSFileHandle fileHandleForWritingAtPath:log]; }
+        [fh seekToEndOfFile]; [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]]; [fh closeFile];
         dispatch_async(dispatch_get_main_queue(), ^{
             if (completion) completion(ok, repairs.copy, err);
         });

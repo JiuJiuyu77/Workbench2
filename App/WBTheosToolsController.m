@@ -102,9 +102,14 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
     self.tableView.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.tableView.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.tableView.rowHeight = 64;
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+    UIBarButtonItem *refresh = [[UIBarButtonItem alloc]
         initWithBarButtonSystemItem:UIBarButtonSystemItemRefresh
                              target:self action:@selector(refreshAll)];
+    UIBarButtonItem *heal = [[UIBarButtonItem alloc]
+        initWithImage:[UIImage systemImageNamed:@"wrench.and.screwdriver.fill"]
+                style:UIBarButtonItemStylePlain target:self action:@selector(runSelfHeal)];
+    heal.accessibilityLabel = @"自检并修复";
+    self.navigationItem.rightBarButtonItems = @[refresh, heal];
     [self reload];
     [self refreshVersions];
 }
@@ -239,6 +244,29 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
         return;
     }
     [self download:info];
+}
+
+- (void)runSelfHeal {
+    if (self.busy) return;
+    self.busy = YES;
+    SPToolchainInstaller *inst = [SPToolchainInstaller shared];
+    [inst selfHealWithProgress:^(CGFloat fraction, NSString *status) {
+        dispatch_async(dispatch_get_main_queue(), ^{ self.title = status ?: @"自检中…"; });
+    } completion:^(BOOL ok, NSArray<NSString *> *repairs, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.busy = NO;
+            self.title = @"Theos 工具链";
+            [self reload];
+            [self refreshVersions];
+            NSString *body;
+            if (!ok) body = error.localizedDescription ?: @"自检失败";
+            else body = repairs.count ? [repairs componentsJoinedByString:@"\n"] : @"没有发现问题。";
+            UIAlertController *a = [UIAlertController alertControllerWithTitle:ok ? @"自检完成" : @"自检失败"
+                message:body preferredStyle:UIAlertControllerStyleAlert];
+            [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+            [self presentViewController:a animated:YES completion:nil];
+        });
+    }];
 }
 
 - (void)confirmInstall {

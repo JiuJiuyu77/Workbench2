@@ -1,3 +1,15 @@
+## 1.4.40 · Build345
+
+**修复能力扩展（自检从 5 项到 8 项）+ 手动入口**
+
+1. **旧版嵌套目录**：1.4.34 及更早的坏包会解成 `Toolchain/Toolchain/…`，占着 550MB 又让检测全空。现在检测到内层有 `theos-root` 且外层没有时，把子项逐项搬到外层、删掉内层，回收空间。
+2. **悬空符号链接**：`ollvm/bin/clang++` 这类相对链接在目标被删后会变成死链，`find`/`ldid` 扫到直接报错；现在逐个 `destinationOfSymbolicLink` 校验，死链删除。
+3. **关键入口点名**：`helpers/bash`、`helpers/perl`、`theos-root/usr/bin/perl` 缺哪个就写哪个（子进程与 Theos 构建的硬依赖）。
+4. **修复日志落盘**：结果追加到 `Documents/Workbench/selfheal.log`，一行一次（时间 / OK|FAIL / 动作清单），反馈问题时直接发这个文件。
+5. **手动入口**：`设置 → Theos 工具链` 右上角新增扳手按钮「自检并修复」，进度显示在标题，结束后弹窗列出具体修了什么。
+
+版本 1.4.40（345）。
+
 ## 1.4.39 · Build344
 
 **新增：工具链自检 + 自动修复**（`SPToolchainInstaller -selfHealWithProgress:completion:`）
