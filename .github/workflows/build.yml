@@ -265,8 +265,14 @@ jobs:
           # ChOma：TrollStore 安装时用的同一套 CoreTrust 绕过实现
           rm -rf /tmp/ChOma
           git clone --depth 1 https://github.com/opa334/ChOma /tmp/ChOma
-          # ChOma 上游的 tests 里 choma_sign 编不过（用了未声明的 csd_code_directory_update），
-          # 我们只需要 libchoma.a + ct_bypass，所以自己链接，绕开 Makefile 的测试规则。
+          # **必须用 TrollStore 自己固定的 ChOma 提交**：上游 main 的 ct_bypass 已经和
+          # 库对不上了（csd_code_directory_update 被重命名）。这个 SHA 取自 TrollStore 的
+          # submodule 指针，设备端用的就是它。
+          CHOma_SHA=964023ddac2286ef8e843f90df64d44ac6a673df
+          git -C /tmp/ChOma fetch --depth 1 origin "$CHOma_SHA"
+          git -C /tmp/ChOma checkout -q FETCH_HEAD
+          # 只编 libchoma.a：tests 里的 choma_sign 在这套头文件下编不过，
+          # 我们需要的 ct_bypass 自己链接。
           make -C /tmp/ChOma DISABLE_TESTS=1
           test -f /tmp/ChOma/output/lib/libchoma.a
           clang -Wall -I/tmp/ChOma/output/include $(pkg-config --cflags --libs libcrypto) \
