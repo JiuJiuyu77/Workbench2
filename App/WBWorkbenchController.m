@@ -117,9 +117,10 @@ static UIColor *WBGold(void) {
         return cell;
     }
 
-    NSArray *titles = @[@"快速构建测试", @"环境自检", @"逆向工作台", @"IPA 头文件导出", @"崩溃分析"];
-    NSArray *details = @[@"编译内置样例 tweak，验证工具链", @"工具链 / 运行时 / 运行环境 / 磁盘", @"分析架构、符号、注入 dylib", @"从 ipa 导出头文件并分享", @"导入 .ips 与符号档案"];
-    NSArray *icons = @[@"hammer.fill", @"checkmark.seal.fill", @"binoculars.fill", @"doc.text.magnifyingglass", @"waveform.path.ecg"];
+    // 「环境自检」已并入「Theos 工具链」页（诊断分区），这里不再重复放一份。
+    NSArray *titles = @[@"快速构建测试", @"逆向工作台", @"IPA 头文件导出", @"崩溃分析"];
+    NSArray *details = @[@"编译内置样例 tweak，验证工具链", @"分析架构、符号、注入 dylib", @"从 ipa 导出头文件并分享", @"导入 .ips 与符号档案"];
+    NSArray *icons = @[@"hammer.fill", @"binoculars.fill", @"doc.text.magnifyingglass", @"waveform.path.ecg"];
     if (indexPath.row >= (NSInteger)titles.count) return cell;
     cell.textLabel.text = titles[indexPath.row];
     cell.detailTextLabel.text = details[indexPath.row];
@@ -139,10 +140,9 @@ static UIColor *WBGold(void) {
     }
     UIViewController *page = nil;
     switch (indexPath.row) {
-        case 1: page = WBHealthController(); break;
-        case 2: page = WBReverseController(); break;
-        case 3: page = TFAIClassDumpController(); break;
-        case 4: page = WBStudioCrashTools(); break;
+        case 1: page = WBReverseController(); break;
+        case 2: page = TFAIClassDumpController(); break;
+        case 3: page = WBStudioCrashTools(); break;
 
         default: break;
     }

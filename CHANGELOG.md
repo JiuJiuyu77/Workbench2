@@ -1,3 +1,33 @@
+## 1.4.57 · Build362
+
+**装上了，但 bash 被内核 SIGKILL（rc=137）—— 嵌套二进制缺 entitlements**
+
+1.4.56 终于装上（fast path 生效），设备诊断：
+
+```
+root=…/Workbench.app/Toolchain  installed=1  version=…T22:49:14Z
+helpers/bash exists=1 exec=1 size=844499
+shellOK=0  shellError=bash rc=137          ← 128+9，SIGKILL
+theos-full/bin/logos.pl exists=1 exec=0    ← 脚本没有可执行位
+helpers/perl exists=0
+```
+
+`rc=137` 不是 EBADEXEC：`posix_spawn` 起来了，内核随后把子进程杀掉。原因是嵌套
+二进制只有 ad-hoc 签名、**没有 entitlements**。TrollStore 自己的 `trollstorehelper`
+也是用 entitlements.plist 签的 —— 平台二进制（platform-application / no-sandbox）
+才允许在这个进程下被 exec。
+
+1. **每个 Mach-O 都带 entitlements 签名**：`ldid -S entitlements.plist` 逐文件签
+   （661 个），再跑 ct_bypass。主程序 / WorkbenchShare / spark-jitd 同样覆盖。
+2. **可执行位**：`theos-full/bin/*`（logos.pl、dm.pl…）解包后是 0644，构建时统一
+   chmod 0755；`helpers/*`、`ollvm/bin/*`、`theos-root/usr/bin/*` 一并处理。
+3. **补 `helpers/perl`**：包里没有这一项，Theos 的脚本按 `helpers/perl` 找解释器；
+   构建时软链到 `theos-root/usr/bin/perl`。
+4. **入口合并**：环境自检从「工作台」列表移到「Theos 工具链」页的「诊断」分区
+   （与构建自检同一页），工作台不再重复放一份。
+
+版本 1.4.57（362）。
+
 ## 1.4.56 · Build361
 
 **装不上的真因：TrollStore 对 Toolchain 里 600+ 个二进制逐个做 CoreTrust 绕过，卡在 clang**

@@ -10,6 +10,7 @@
 #import "SPSession.h"
 #import "GlassSupport.h"
 #import "WBBuildCheck.h"
+#import "WorkbenchHealth.h"
 
 @interface WBTheosToolsListController : UITableViewController
 @property (nonatomic, strong) NSArray<SPComponentInfo *> *items;
@@ -390,7 +391,7 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
 
 #pragma mark - 数据源
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
 
 - (unsigned long long)legacyBytes {
     return [self.diagnostics[@"legacyBytes"] unsignedLongLongValue];
@@ -404,12 +405,14 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return [self buildCheckRow] + 1;
     if (section == 1) return self.items.count;
+    if (section == 3) return 1;          // 环境自检
     return WBInstalledVersions().count;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (section == 0) return @"关键文件";
     if (section == 1) return @"可安装组件";
+    if (section == 3) return @"诊断";
     return @"版本探测";
 }
 
@@ -424,6 +427,7 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
     if (section == 1) {
         return @"构建只需「Theos 基础」一项；OLLVM / 逆向工具按需下载。";
     }
+    if (section == 3) return nil;
     return @"版本由各工具自己 --version 输出；「已安装（版本读取失败）」表示二进制在、但执行没返回内容。";
 }
 
@@ -445,6 +449,15 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
 
     if (indexPath.section == 0) return [self toolCell:cell row:indexPath.row];
     if (indexPath.section == 2) return [self versionCell:cell row:indexPath.row];
+    if (indexPath.section == 3) {
+        cell.textLabel.text = @"环境自检";
+        cell.detailTextLabel.text = @"工具链 / 运行时 / 运行环境 / 磁盘的分项检查，每项给修复建议";
+        cell.imageView.image = [UIImage systemImageNamed:@"checkmark.seal.fill"];
+        cell.imageView.tintColor = UIColor.systemGreenColor;
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
     return [self componentCell:cell row:indexPath.row];
 }
 
@@ -546,6 +559,13 @@ static NSArray<NSArray<NSString *> *> *WBInstalledVersions(void) {
             UIPasteboard.generalPasteboard.string = [[SPToolchainInstaller shared].installRoot
                                                      stringByAppendingPathComponent:tools[(NSUInteger)indexPath.row][@"path"] ?: @""];
         }
+        return;
+    }
+    if (indexPath.section == 3) {
+        // 环境自检入口并入工具链页（原来在「工作台」列表里）
+        UIViewController *page = WBHealthController();
+        if ([page isKindOfClass:UINavigationController.class]) page = ((UINavigationController *)page).viewControllers.firstObject;
+        [self.navigationController pushViewController:page animated:YES];
         return;
     }
     if (indexPath.section == 2) return;

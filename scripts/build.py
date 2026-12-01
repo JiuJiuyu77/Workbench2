@@ -180,7 +180,7 @@ info = {
     'CFBundleExecutable': 'Workbench', 'CFBundleIdentifier': args.bundle_id,
     'CFBundleName': 'Workbench', 'CFBundleDisplayName': 'Workbench',
     'CFBundleDevelopmentRegion': 'zh-Hans', 'CFBundleLocalizations': ['zh-Hans', 'en'],
-    'NSCameraUsageDescription': '拍摄照片用于项目文件、截图记录与问题反馈。', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.4.56', 'CFBundleVersion': '361', 'WorkbenchEdition': 'opensource',
+    'NSCameraUsageDescription': '拍摄照片用于项目文件、截图记录与问题反馈。', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.4.57', 'CFBundleVersion': '362', 'WorkbenchEdition': 'opensource',
     'CFBundleDocumentTypes': [{'CFBundleTypeName':'Workbench Files','CFBundleTypeRole':'Editor','LSHandlerRank':'Alternate','LSItemContentTypes':['public.data','public.archive','public.source-code']}],
     'CFBundleURLTypes': [{'CFBundleURLName':'Workbench Incoming','CFBundleURLSchemes':['workbench', 'workbench']}],
     'BGTaskSchedulerPermittedIdentifiers': ['com.HuQing.Workbench.ai.processing'],
@@ -535,6 +535,28 @@ if not args.simulator:
     print(_r.stdout.strip() or _r.stderr.strip() or 'strip_macho_signatures: 无输出')
     print('Mach-O unsigned (whole bundle) in %.1fs' % (time.time() - _sign_started))
 
+    # ---- 可执行位 / 缺失的 helpers ----
+    # theos-full/bin 里的脚本（logos.pl / dm.pl…）解包后是 0644，make 直接 exec 会
+    # Permission denied（诊断里 logos.pl exec=0 就是这个）。
+    for _rel in ('helpers', 'theos-full/bin', 'theos-root/usr/bin', 'ollvm/bin',
+                 'reverse/bin', 'bin-lld', 'ios-tools/usr/bin', 'swift-toolchain/usr/bin'):
+        _d = app / 'Toolchain' / _rel
+        if not _d.is_dir():
+            continue
+        for _f in _d.iterdir():
+            if _f.is_file() and not _f.is_symlink():
+                os.chmod(_f, 0o755)
+    # helpers/perl：Theos 的脚本常按 helpers/perl 找解释器，包里没有就补软链（指向真实 perl）
+    _hp = app / 'Toolchain/helpers/perl'
+    if not _hp.exists():
+        _perl = app / 'Toolchain/theos-root/usr/bin/perl'
+        if _perl.exists():
+            try:
+                os.symlink('../theos-root/usr/bin/perl', _hp)
+                print('helpers/perl -> theos-root/usr/bin/perl')
+            except OSError:
+                pass
+
     # ---- 签名 ----
     #
     # 两台机器：
@@ -551,16 +573,18 @@ if not args.simulator:
     if _ldid and _ctb and pathlib.Path(_ldid).is_file() and pathlib.Path(_ctb).is_file():
         print('--- CoreTrust 预签名（ldid + ct_bypass）---', flush=True)
         ent = ROOT / 'entitlements.plist'
-        # 1) 整包 ad-hoc 签名：每个 Mach-O 得到 SHA1 主 CD + SHA256 备用 CD，
-        #    ct_bypass 要求的正是这种（备用 CD 必须是 SHA256）。
+        # 1) 整包签名（结构 + CodeResources）。
         subprocess.run([_ldid, '-s', str(app)], check=True)
-        # 2) 主程序 / appex / jitd 保留 entitlements（ldid -s 会用空 entitlements 覆盖）
-        for target in [app / 'Workbench', app / 'bin' / 'spark-jitd', share / 'WorkbenchShare']:
-            if target.is_file():
-                subprocess.run([_ldid, '-S' + str(ent), str(target)], check=True)
-        # 3) 逐个 Mach-O 应用 CoreTrust 绕过
         _targets = [q for q in sorted(app.rglob('*'))
                     if q.is_file() and not q.is_symlink() and _macho(q)]
+        # 2) **每个** Mach-O 都带上 entitlements。
+        #    实测（1.4.56 诊断）：helpers/bash 只有 ad-hoc 签名、没有 entitlements 时，
+        #    posix_spawn 能起，但内核随即 SIGKILL（rc=137）—— exec 要求二进制本身
+        #    带 platform-application / no-sandbox 这类平台权限。TrollStore 自己的
+        #    trollstorehelper 也是用 entitlements.plist 签的。
+        for _q in _targets:
+            subprocess.run([_ldid, '-S' + str(ent), str(_q)], check=True)
+        # 3) 逐个 Mach-O 应用 CoreTrust 绕过
         print('ct_bypass: %d 个 Mach-O' % len(_targets), flush=True)
         _fails = []
         for _i, _q in enumerate(_targets):
