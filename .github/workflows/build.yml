@@ -252,6 +252,26 @@ jobs:
           du -sh BundledToolchain/swift-toolchain || echo "no swift-toolchain"
           ls BundledToolchain/swift-toolchain/usr/bin | head -5 || true
 
+      - name: 准备 CoreTrust 预签名工具（ldid + ct_bypass）
+        run: |
+          set -euo pipefail
+          brew install pkg-config openssl@3 libplist || true
+          # ChOma：TrollStore 安装时用的同一套 CoreTrust 绕过实现
+          rm -rf /tmp/ChOma
+          git clone --depth 1 https://github.com/opa334/ChOma /tmp/ChOma
+          make -C /tmp/ChOma -j4 DISABLE_TESTS=0
+          test -x /tmp/ChOma/output/tests/ct_bypass
+          /tmp/ChOma/output/tests/ct_bypass -h | head -3 || true
+          # ldid（Procursus）：与 TrollStore 设备端使用的签名器一致
+          rm -rf /tmp/ldidrepo && git clone --depth 1 https://github.com/ProcursusTeam/ldid /tmp/ldidrepo
+          cd /tmp/ldidrepo
+          CXXFLAGS="$(pkg-config --cflags libplist-2.0 openssl)"
+          LDFLAGS="$(pkg-config --libs libplist-2.0 openssl)"
+          c++ -std=c++17 -O2 -DLDID_VERSION='"2.1.5"' $CXXFLAGS ldid.cpp $LDFLAGS -o ldid
+          ./ldid -h | head -2
+          echo "WB_LDID=/tmp/ldidrepo/ldid" >> "$GITHUB_ENV"
+          echo "WB_CT_BYPASS=/tmp/ChOma/output/tests/ct_bypass" >> "$GITHUB_ENV"
+
       - name: 构建
         id: build
         run: |

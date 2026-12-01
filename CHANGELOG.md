@@ -1,3 +1,44 @@
+## 1.4.56 · Build361
+
+**装不上的真因：TrollStore 对 Toolchain 里 600+ 个二进制逐个做 CoreTrust 绕过，卡在 clang**
+
+1.4.55 的安装日志（trollstorehelper）：
+
+```
+ldid -s .../Payload/Workbench.app            → status 0
+.../Toolchain/ollvm/bin/clang is binary
+[/…/Toolchain/ollvm/bin/clang] Applying CoreTrust bypass...
+[/…/Toolchain/ollvm/bin/clang] CoreTrust bypass failed!!! :(
+trollstorehelper returning 185
+```
+
+也就是说 **App 根本没装上**（返回 185），跟「构建参数」无关。TrollStore 装包分两步：
+先用 ldid 递归签名整个 bundle，再对**每个** Mach-O 做 CoreTrust 绕过（把签名换成
+带假 Apple CMS 的那种，内核才允许执行）。我们包里 Toolchain 有 658 个二进制，
+这一步在 `ollvm/bin/clang`（98 MB）上失败。
+
+**改法：在 CI 里把「预签名」提前做完，让 TrollStore 走 fast path**
+
+TrollStore 支持预应用：Info.plist 里声明 `TSPreAppliedExploitType`，
+且该机型对该漏洞类型可用的，`signApp` 直接返回 0 —— 安装时只解包，不再逐文件签名。
+
+CI 流程（新增步骤，产物不变大）：
+
+1. `brew install libplist openssl`；用 Procursus **ldid** 源码编译出 macOS 可执行版；
+2. 用 ChOma（TrollStore 同款实现）编出 **ct_bypass**；
+3. `build.py` 在打包前：
+   - `ldid -s Workbench.app`（每个 Mach-O 得到 SHA1 主 CD + SHA256 备用 CD，ct_bypass 要求后者）；
+   - `ldid -S entitlements.plist` 给主程序 / WorkbenchShare / spark-jitd 补回 entitlements；
+   - 对每个 Mach-O 跑 `ct_bypass -i <file> -r`，**任何一个失败就让构建失败并把输出打出来**；
+   - 校验主程序 entitlements 还含 platform-application / no-sandbox / get-task-allow；
+   - Info.plist 写 `TSPreAppliedExploitType = 2`（CMS_SIGNERINFO_V1，iOS 15–17 可用）。
+4. 预签名完成后不再跑 macOS codesign（否则会把绕过签名覆盖掉）。
+
+顺带修：`strip_macho_signatures.py` 把 LC_CODE_SIGNATURE 改成 LC_NULL 时写死了
+cmdsize=24（实际是 16），会让 sizeofcmds 与命令长度差 8 字节，ldid 追加新命令时重叠。
+
+版本 1.4.56（361）。
+
 ## 1.4.55 · Build360
 
 **两个「脚本型工具」是构建起不来的真凶 + 构建自检**

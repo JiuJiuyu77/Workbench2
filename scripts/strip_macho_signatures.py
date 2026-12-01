@@ -47,9 +47,12 @@ def strip_thin(data: bytes):
             if dataoff >= len(data):
                 return data, False
             out = bytearray(data[:dataoff])
-            # 该 load command 清零（LC_NULL），避免留下指向已删除数据的指针
-            struct.pack_into("<II", out, off, LC_NULL, 24)
-            if cmdsize > 24:
+            # 该 load command 清零（LC_NULL），避免留下指向已删除数据的指针。
+            # **cmdsize 必须保持原值**：linkedit_data_command 是 16 字节，
+            # 以前写成 24 会让 sizeofcmds 与实际命令长度差 8 字节，
+            # ldid 再追加 LC_CODE_SIGNATURE 时新旧命令就重叠了。
+            struct.pack_into("<II", out, off, LC_NULL, cmdsize)
+            if cmdsize > 8:
                 out[off + 8:off + cmdsize] = b"\0" * (cmdsize - 8)
             return bytes(out), True
         off += cmdsize

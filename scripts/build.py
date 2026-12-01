@@ -180,10 +180,14 @@ info = {
     'CFBundleExecutable': 'Workbench', 'CFBundleIdentifier': args.bundle_id,
     'CFBundleName': 'Workbench', 'CFBundleDisplayName': 'Workbench',
     'CFBundleDevelopmentRegion': 'zh-Hans', 'CFBundleLocalizations': ['zh-Hans', 'en'],
-    'NSCameraUsageDescription': '拍摄照片用于项目文件、截图记录与问题反馈。', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.4.55', 'CFBundleVersion': '360', 'WorkbenchEdition': 'opensource',
+    'NSCameraUsageDescription': '拍摄照片用于项目文件、截图记录与问题反馈。', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.4.56', 'CFBundleVersion': '361', 'WorkbenchEdition': 'opensource',
     'CFBundleDocumentTypes': [{'CFBundleTypeName':'Workbench Files','CFBundleTypeRole':'Editor','LSHandlerRank':'Alternate','LSItemContentTypes':['public.data','public.archive','public.source-code']}],
     'CFBundleURLTypes': [{'CFBundleURLName':'Workbench Incoming','CFBundleURLSchemes':['workbench', 'workbench']}],
     'BGTaskSchedulerPermittedIdentifiers': ['com.HuQing.Workbench.ai.processing'],
+    # 工具链里有 600+ 个嵌套二进制，TrollStore 安装时逐个做 CoreTrust bypass 会失败（返回 185）。
+    # CI 里用 ChOma 的 ct_bypass 预先处理完，并声明 TSPreAppliedExploitType，
+    # TrollStore 就会走 fast path，安装时只解包、不再逐文件签名。
+    **({'TSPreAppliedExploitType': 2} if (os.environ.get('WB_LDID') and os.environ.get('WB_CT_BYPASS')) else {}),
     'UIBackgroundModes': ['processing', 'audio'],
     'UIApplicationSceneManifest': {
         'UIApplicationSupportsMultipleScenes': False,
@@ -531,12 +535,59 @@ if not args.simulator:
     print(_r.stdout.strip() or _r.stderr.strip() or 'strip_macho_signatures: 无输出')
     print('Mach-O unsigned (whole bundle) in %.1fs' % (time.time() - _sign_started))
 
-    # 剥离后重新签名需要携带 entitlements 的两个嵌套组件（主程序在下一行统一签）。
-    if '_helper' in globals() and pathlib.Path(_helper).is_file():
-        subprocess.run(['codesign','--force','--sign',args.identity,*_helper_flags,str(_helper)],check=True)
-    if share.is_dir():
-        subprocess.run(['codesign','--force','--sign',args.identity,*sign_flags,str(share)],check=True)
-subprocess.run(['codesign','--force','--sign',args.identity,*main_sign_flags,str(app)],check=True)
+    # ---- 签名 ----
+    #
+    # 两台机器：
+    #   A. CI 装了 ldid + ChOma ct_bypass（WB_LDID / WB_CT_BYPASS）：
+    #      在这里把整包做成「TrollStore 预签名」——每个 Mach-O 都带上 CoreTrust
+    #      CMS 签名，Info.plist 里声明 TSPreAppliedExploitType=2。设备安装时
+    #      TrollStore 走 fast path，只解包、不再逐文件 ldid/ct_bypass。
+    #      （1.4.55 实测：安装卡在 TrollStore 对 Toolchain/ollvm/bin/clang 的
+    #        bypass，返回 185，整包装不上。）
+    #   B. 没有工具链：退回 macOS codesign，设备端由 TrollStore 重新签名。
+    _ldid = os.environ.get('WB_LDID')
+    _ctb = os.environ.get('WB_CT_BYPASS')
+    _preapplied = False
+    if _ldid and _ctb and pathlib.Path(_ldid).is_file() and pathlib.Path(_ctb).is_file():
+        print('--- CoreTrust 预签名（ldid + ct_bypass）---', flush=True)
+        ent = ROOT / 'entitlements.plist'
+        # 1) 整包 ad-hoc 签名：每个 Mach-O 得到 SHA1 主 CD + SHA256 备用 CD，
+        #    ct_bypass 要求的正是这种（备用 CD 必须是 SHA256）。
+        subprocess.run([_ldid, '-s', str(app)], check=True)
+        # 2) 主程序 / appex / jitd 保留 entitlements（ldid -s 会用空 entitlements 覆盖）
+        for target in [app / 'Workbench', app / 'bin' / 'spark-jitd', share / 'WorkbenchShare']:
+            if target.is_file():
+                subprocess.run([_ldid, '-S' + str(ent), str(target)], check=True)
+        # 3) 逐个 Mach-O 应用 CoreTrust 绕过
+        _targets = [q for q in sorted(app.rglob('*'))
+                    if q.is_file() and not q.is_symlink() and _macho(q)]
+        print('ct_bypass: %d 个 Mach-O' % len(_targets), flush=True)
+        _fails = []
+        for _i, _q in enumerate(_targets):
+            _r = subprocess.run([_ctb, '-i', str(_q), '-r'], capture_output=True, text=True)
+            if _r.returncode != 0:
+                _fails.append(_q)
+                print('!! bypass 失败：%s' % _q.relative_to(app))
+                print((_r.stdout or '')[-600:])
+        if _fails:
+            raise SystemExit('CoreTrust 预签名失败 %d 个（见上）' % len(_fails))
+        # 4) 验收：主程序的 entitlements 不能丢（丢了就起不来 / 没有平台权限）
+        _e = subprocess.run([_ldid, '-e', str(app / 'Workbench')], capture_output=True, text=True)
+        _ent_text = _e.stdout or ''
+        for _need in ('platform-application', 'no-sandbox', 'get-task-allow'):
+            if _need not in _ent_text:
+                raise SystemExit('主程序 entitlements 缺少 %s（ldid -S 被覆盖？）' % _need)
+        print('主程序 entitlements 正常（%d 字节）' % len(_ent_text), flush=True)
+        _preapplied = True
+        print('CoreTrust 预签名完成', flush=True)
+    else:
+        # 剥离后重新签名需要携带 entitlements 的两个嵌套组件（主程序在下面统一签）。
+        if '_helper' in globals() and pathlib.Path(_helper).is_file():
+            subprocess.run(['codesign','--force','--sign',args.identity,*_helper_flags,str(_helper)],check=True)
+        if share.is_dir():
+            subprocess.run(['codesign','--force','--sign',args.identity,*sign_flags,str(share)],check=True)
+if not globals().get('_preapplied'):
+    subprocess.run(['codesign','--force','--sign',args.identity,*main_sign_flags,str(app)],check=True)
 def _normalize_mtimes(base):
     """zip 不支持 1980 之前的时间戳；内置运行时有 epoch 0 的文件，统一改成当前时间。"""
     import time as _time
