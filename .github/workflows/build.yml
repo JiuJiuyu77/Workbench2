@@ -265,11 +265,15 @@ jobs:
           # ChOma：TrollStore 安装时用的同一套 CoreTrust 绕过实现
           rm -rf /tmp/ChOma
           git clone --depth 1 https://github.com/opa334/ChOma /tmp/ChOma
-          # 注意：ChOma 的 Makefile 里 tests 没有依赖 libchoma.a，-j 并行会先编 tests 而失败，
-          # 这里串行跑。
-          make -C /tmp/ChOma DISABLE_TESTS=0
-          test -x /tmp/ChOma/output/tests/ct_bypass
-          /tmp/ChOma/output/tests/ct_bypass -h | head -3 || true
+          # ChOma 上游的 tests 里 choma_sign 编不过（用了未声明的 csd_code_directory_update），
+          # 我们只需要 libchoma.a + ct_bypass，所以自己链接，绕开 Makefile 的测试规则。
+          make -C /tmp/ChOma DISABLE_TESTS=1
+          test -f /tmp/ChOma/output/lib/libchoma.a
+          clang -Wall -I/tmp/ChOma/output/include $(pkg-config --cflags --libs libcrypto) \
+                -framework CoreFoundation -mmacosx-version-min=10.13 \
+                -o /tmp/ct_bypass /tmp/ChOma/tests/ct_bypass/*.c /tmp/ChOma/output/lib/libchoma.a
+          test -x /tmp/ct_bypass
+          /tmp/ct_bypass -h | head -3 || true
           # ldid（Procursus）：与 TrollStore 设备端使用的签名器一致
           rm -rf /tmp/ldidrepo && git clone --depth 1 https://github.com/ProcursusTeam/ldid /tmp/ldidrepo
           cd /tmp/ldidrepo
@@ -278,7 +282,7 @@ jobs:
           c++ -std=c++17 -O2 -DLDID_VERSION='"2.1.5"' $CXXFLAGS ldid.cpp $LDFLAGS -o ldid
           ./ldid -h | head -2
           echo "WB_LDID=/tmp/ldidrepo/ldid" >> "$GITHUB_ENV"
-          echo "WB_CT_BYPASS=/tmp/ChOma/output/tests/ct_bypass" >> "$GITHUB_ENV"
+          echo "WB_CT_BYPASS=/tmp/ct_bypass" >> "$GITHUB_ENV"
 
       - name: 构建
         id: build
