@@ -123,9 +123,17 @@ if _bundled_tc.is_dir() and any(_bundled_tc.iterdir()):
         'source': 'SparkTheosRuntimeV3',
     }, ensure_ascii=False))
     _sz = sum(f.stat().st_size for f in _bundled_tc.rglob('*') if f.is_file() and not f.is_symlink())
-    print('Bundled toolchain: %d files, %.1f MB (swiftc=%s)' % (
-        sum(1 for _ in _tc_dest.rglob('*')), _sz / 1048576.0,
-        'yes' if (_tc_dest / 'swift-toolchain/usr/bin/swiftc').exists() else 'no'))
+    print('Bundled toolchain: %d files, %.1f MB' % (
+        sum(1 for _ in _tc_dest.rglob('*')), _sz / 1048576.0))
+    # **丢掉 Swift 工具链**：CI 里那包是 macOS 托管的 Swift（usr/lib/swift-6.2/<platform>/
+    # 布局 + 依赖 libSwiftDriverExecution.dylib），在 iOS 上根本 exec 不了（实测
+    # dyld: Library not loaded: @rpath/libSwiftDriverExecution.dylib）。
+    # 它占了整包 60% 的体积（约 1.96 GB），留着只会拖慢安装、增大解包占用。
+    _swift = _tc_dest / 'swift-toolchain'
+    if _swift.is_dir():
+        _smb = sum(f.stat().st_size for f in _swift.rglob('*') if f.is_file() and not f.is_symlink()) / 1048576.0
+        shutil.rmtree(_swift, ignore_errors=True)
+        print('Swift toolchain dropped: %.0f MB（macOS 版，iOS 上不可执行）' % _smb)
     # Theos 需要 $THEOS/sdks 下有真实 SDK。运行时包没带时，用仓库里的 16.5 SDK 补上，
     # 保证「全内置」在离线环境也能直接 make。
     _sdks = _tc_dest / 'sdks'
@@ -180,7 +188,7 @@ info = {
     'CFBundleExecutable': 'Workbench', 'CFBundleIdentifier': args.bundle_id,
     'CFBundleName': 'Workbench', 'CFBundleDisplayName': 'Workbench',
     'CFBundleDevelopmentRegion': 'zh-Hans', 'CFBundleLocalizations': ['zh-Hans', 'en'],
-    'NSCameraUsageDescription': '拍摄照片用于项目文件、截图记录与问题反馈。', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.4.59', 'CFBundleVersion': '364', 'WorkbenchEdition': 'opensource',
+    'NSCameraUsageDescription': '拍摄照片用于项目文件、截图记录与问题反馈。', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.4.60', 'CFBundleVersion': '365', 'WorkbenchEdition': 'opensource',
     'CFBundleDocumentTypes': [{'CFBundleTypeName':'Workbench Files','CFBundleTypeRole':'Editor','LSHandlerRank':'Alternate','LSItemContentTypes':['public.data','public.archive','public.source-code']}],
     'CFBundleURLTypes': [{'CFBundleURLName':'Workbench Incoming','CFBundleURLSchemes':['workbench', 'workbench']}],
     'BGTaskSchedulerPermittedIdentifiers': ['com.HuQing.Workbench.ai.processing'],

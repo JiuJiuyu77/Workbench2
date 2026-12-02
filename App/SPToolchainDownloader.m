@@ -198,6 +198,8 @@ static NSArray<NSString *> *SPProxyPrefixes(void) {
             }
             if (present) continue;
         }
+        // Swift 工具链是 macOS 托管的，设备上装不了也用不了 —— 不再出现在下载列表。
+        if ([cid isKindOfClass:NSString.class] && [cid isEqualToString:@"swift-toolchain"]) continue;
         [out addObject:c];
     }
     return out;

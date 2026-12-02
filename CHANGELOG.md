@@ -1,3 +1,31 @@
+## 1.4.60 · Build365
+
+**Swift 工具链是 macOS 托管的（1.96 GB，设备上根本跑不起来）——移除**
+
+自检报告里两处「[!!]」其实只有一处是真问题：
+
+1. **`swiftc` 缺 `@rpath/libSwiftDriverExecution.dylib`**：这不是打包漏了文件，而是
+   CI 里那份 `SwiftToolchain.tar.gz` 是 **macOS 托管的 Swift**（`usr/lib/swift-6.2/<platform>/`
+   布局、依赖 `libSwiftDriverExecution` / `libSystem`），在 iOS 上永远 exec 不了。
+   它占整包 **1,963.8 MB**（Toolchain 总计 3,441 MB 的 57%），而 `swift-toolchain/usr/bin/clang`
+   还会因为 PATH 顺序被当成 clang 用（`/usr/lib/libSystem.B.dylib` 报错就是这么来的）。
+   → 打包时**直接移除** `Toolchain/swift-toolchain`：IPA 从 1.09 GB 降到约 0.5 GB，
+   解包占用从 3.4 GB 降到 1.4 GB，安装也会快很多。
+   → `verify_toolchain.py` 不再要求 swiftc；下载列表隐藏 swift 组件（下了也跑不了）；
+   健康检查把 swiftc 变成「不适用（Warn）」，工程含 .swift 时构建脚本给出明确提示。
+
+2. **`ld64 --version` 报 unknown option**：那是 Apple ld64 不认识这个参数，**不是故障**。
+   `libxar.1.dylib` 就在包内（`theos-root/usr/lib/libxar.1.dylib`），构建环境里 ld64 能正常
+   加载并链接（自检里它已经跑起来了）。
+
+另外（审计顺手修的）：
+- 自检里的 `ldid -v`：它会打印版本后以 1 退出，现在按「输出含 Link Identity Editor」判为正常，
+  不再报 [!!]。
+- 工具链页每次刷新都会递归扫一遍 Documents 里的旧解包副本（3 万多个文件），加 30 秒缓存；
+  清理操作后立即失效重算。
+
+版本 1.4.60（365）。
+
 ## 1.4.59 · Build364
 
 **make 真的跑起来了，卡在两处：Theos 的 vendor 目录 + shebang 解释器路径长度**

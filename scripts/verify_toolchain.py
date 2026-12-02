@@ -25,7 +25,6 @@ REQUIRED_FILES = [
     'theos-root/usr/bin/ldid',
     'ollvm/bin/clang',
     'reverse/bin/mt-macho',
-    'swift-toolchain/usr/bin/swiftc',
     'helpers/bash',
 ]
 # 至少要有一个（二选一存在即通过）
@@ -42,7 +41,6 @@ MACHO_MAGICS = {
 # 应当是 Mach-O 的项（脚本类如 logos.pl / perl 脚本除外）
 MACHO_REQUIRED = [
     'ollvm/bin/clang',
-    'swift-toolchain/usr/bin/swiftc',
     'helpers/bash',
     'reverse/bin/mt-macho',
 ]

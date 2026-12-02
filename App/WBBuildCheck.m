@@ -163,6 +163,8 @@ static BOOL WBAppendNativeProbes(SPToolchainInstaller *inst,
         if (firstLine.length > 120) firstLine = [firstLine substringToIndex:120];
         BOOL exists = rc != -2;
         BOOL ok = exists && rc == 0;
+        // ldid 的 -v 会打印版本后以 1 退出，这种情况算正常
+        if (!ok && [row[1] isEqualToString:@"ldid"] && [out containsString:@"Link Identity"]) ok = YES;
         [report appendFormat:@"%@  %@  rc=%d%@%@\n",
             ok ? @"[ok]" : @"[!!]", row[1], rc,
             exists ? @"" : @"（文件不存在）",

@@ -1130,7 +1130,14 @@ static BOOL SPMachOMagic(NSString *path) {
 
 /// Documents 里「旧的解包副本」占多少字节。包内已经是目录时这份副本完全没用了。
 /// （带 .installed 的子目录是下载的组件，不算在内。）
+/// 旧解包副本的体积缓存（每次刷新工具链页都递归扫 3 万多个文件太浪费）。
+static NSNumber *gLegacyBytesCache;
+static NSTimeInterval gLegacyBytesAt;
+
 - (unsigned long long)legacyExtractionBytes {
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (gLegacyBytesCache && (now - gLegacyBytesAt) < 30) return gLegacyBytesCache.unsignedLongLongValue;
+
     NSFileManager *fm = NSFileManager.defaultManager;
     // 只有「正在用包内工具链」时，Documents 里那份才是纯浪费。
     if ([self.installRoot isEqualToString:self.writableRoot]) return 0;
@@ -1146,6 +1153,8 @@ static BOOL SPMachOMagic(NSString *path) {
         if ([fm fileExistsAtPath:[p stringByAppendingPathComponent:@".installed"]]) continue;
         total += [self sizeOfDirectory:p depth:0];
     }
+    gLegacyBytesCache = @(total);
+    gLegacyBytesAt = now;
     return total;
 }
 
@@ -1166,6 +1175,7 @@ static BOOL SPMachOMagic(NSString *path) {
         if ([fm removeItemAtPath:p error:NULL]) removed++;
     }
     [fm removeItemAtPath:[docs stringByAppendingPathComponent:@".installed"] error:NULL];
+    gLegacyBytesCache = nil;          // 清完立刻让下次重新统计
     SPLog(@"已清理旧解包副本：%ld 项（%@）", (long)removed, docs);
     return removed > 0;
 }
