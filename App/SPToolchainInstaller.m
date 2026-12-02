@@ -178,7 +178,16 @@ static BOOL SPFixScriptShebang(NSString *path, NSString *perlPath, NSString *bas
     if (!tokens.count) return NO;
     NSString *interp = tokens.firstObject;
     [tokens removeObjectAtIndex:0];
+    // 旧版本改写留下的残留参数：`#!<perl> perl`（把 env 后的命令名当成了参数）。
     NSString *flags = [tokens componentsJoinedByString:@" "];
+    if ([interp containsString:@"perl"]) {
+        NSMutableArray<NSString *> *clean = [NSMutableArray array];
+        for (NSString *t in tokens) {
+            if ([t isEqualToString:@"perl"] || [t hasSuffix:@"/perl"]) continue;
+            [clean addObject:t];
+        }
+        flags = [clean componentsJoinedByString:@" "];
+    }
 
     NSString *target = nil;
     if ([interp containsString:@"perl"]) {
