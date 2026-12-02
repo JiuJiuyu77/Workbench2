@@ -73,7 +73,8 @@ static NSString *WBCheckScript(void) {
     [l addObject:@"echo \"pwd=$(pwd)\""];
     [l addObject:@"echo \"bash=${BASH_VERSION:-<非 bash>}\""];
     [l addObject:@"echo \"uid=$(id -u)\""];
-    [l addObject:@"for t in bash make clang clang++ ld64 ld64.lld ldid perl dpkg-deb logos.pl; do "
+    [l addObject:@"for t in bash make clang clang++ ld64 ld64.lld ldid perl dpkg-deb logos.pl "
+                "awk sed grep find sort date tar gzip xargs; do "
                 "  p=$(command -v \"$t\" 2>/dev/null); "
                 "  if [ -n \"$p\" ]; then echo \"  $t = $p\"; else echo \"  $t = <缺失>\"; fi; "
                 "done"];
@@ -93,9 +94,14 @@ static NSString *WBCheckScript(void) {
                 "  \"$THEOS/bin/logos.pl\" --help 2>&1 | head -3; "
                 "  echo \"logos exit=$?\"; "
                 "else echo 'THEOS 为空，跳过'; fi"];
+    [l addObject:@"echo '------- 链接器 / Swift -------'"];
+    [l addObject:@"ld64 --version 2>&1 | head -2; echo \"ld64 exit=$?\""];
+    [l addObject:@"swiftc --version 2>&1 | head -2; echo \"swiftc exit=$?\""];
     [l addObject:@"echo '------- 真实构建：make clean package FINALPACKAGE=1 -------'"];
     // GNU make 忽略环境变量 SHELL，必须用命令行变量指定；iOS 默认 /bin/sh 不保证存在。
-    [l addObject:@"WB_SH=\"$SPARK_TC/helpers/bash\"; [ -x \"$WB_SH\" ] || WB_SH=\"$SPARK_TC/theos-root/usr/bin/bash\"; [ -x \"$WB_SH\" ] || WB_SH=/bin/sh"];
+    // **直接从 PATH 里找 bash**：自检脚本里没有 SPARK_TC（那是构建脚本才导出的变量），
+    // 以前写 $SPARK_TC 会让 WB_SH 退化成 /bin/sh → make 报 No such file or directory。
+    [l addObject:@"WB_SH=\"$(command -v bash 2>/dev/null)\"; [ -x \"$WB_SH\" ] || WB_SH=/bin/sh"];
     [l addObject:@"echo \"make SHELL=$WB_SH\""];
     [l addObject:@"make SHELL=\"$WB_SH\" clean package FINALPACKAGE=1 2>&1 | tail -60"];
     [l addObject:@"rc=${PIPESTATUS[0]}"];
@@ -137,11 +143,11 @@ static BOOL WBAppendNativeProbes(SPToolchainInstaller *inst,
         @[@"helpers/bash", @"bash", @"-c", @"printf WBSHELLOK"],
         @[@"theos-root/usr/bin/make", @"make", @"--version"],
         @[@"ollvm/bin/clang", @"clang", @"--version"],
-        @[@"bin-lld/ld64", @"ld64", @"--version"],
         @[@"theos-root/usr/bin/ldid", @"ldid", @"-v"],
         @[@"theos-root/usr/bin/perl", @"perl", @"-e", @"print qq(perlok\n)"],
         @[@"theos-root/usr/bin/dpkg-deb", @"dpkg-deb", @"--version"],
-        @[@"swift-toolchain/usr/bin/swiftc", @"swiftc", @"--version"],
+        // ld64 / swiftc 依赖 @rpath 里的 dylib，原生探测没有 DYLD_LIBRARY_PATH 会误报，
+        // 放到下面的脚本里（带完整构建环境）再测。
     ];
     BOOL allCriticalOK = YES;
     [report appendString:@"\n------- 进程内探测（posix_spawn，不经过 shell）-------\n"];

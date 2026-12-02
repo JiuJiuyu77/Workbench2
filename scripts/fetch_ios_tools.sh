@@ -40,7 +40,7 @@ PY
 fetch_index || { echo "warn: Procursus 索引不可达，跳过 iOS 工具更新"; exit 0; }
 
 # 包名 → 需要从包里取出的路径
-want="perl make dpkg cctools tapi llvm"
+want="perl make dpkg cctools tapi llvm coreutils gawk sed findutils grep tar gzip xz-utils"
 for pkg in $want; do
   entry="$(awk -v p="$pkg" '
     BEGIN{RS="";FS="\n"}
@@ -89,3 +89,7 @@ ls "$DEST/usr/bin" 2>/dev/null | head -20 || true
 for t in perl make dpkg-deb ldid tapi; do
   p="$DEST/usr/bin/$t"; [ -x "$p" ] && echo "  OK  $t" || echo "  MISS $t"
 done
+# 设备上的 Theos makefiles 会用 awk；Procursus 的 gawk 只提供 gawk，这里补一个别名
+if [ -x "$DEST/usr/bin/gawk" ] && [ ! -e "$DEST/usr/bin/awk" ]; then
+  ln -sf gawk "$DEST/usr/bin/awk" && echo "  awk -> gawk"
+fi

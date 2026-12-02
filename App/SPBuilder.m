@@ -30,7 +30,10 @@
     // 设备上没有 en_US.UTF-8：设了以后每次起 bash/make 都会往 stderr 打
     // 「setlocale: LC_ALL: cannot change locale」，真正的错误会被淹没。用 C。
     [lines addObject:@"export LC_ALL=C LANG=C"];
-    [lines addObject:@"__rb_begin=$(date +%s)"];
+    // 设备工具链不一定带 date/awk：统一定义 now()，缺失时退化成 0，
+    // 至少不会把「耗时」显示成 17 亿秒。
+    [lines addObject:@"now() { date +%s 2>/dev/null || echo 0; }"];
+    [lines addObject:@"__rb_begin=$(now)"];
     [lines addObject:@"say() { printf '\\033[1;36m==> %s\\033[0m\\n' \"$1\"; }"];
     [lines addObject:@"ok()  { printf '\\033[1;32m[ok] %s\\033[0m\\n' \"$1\"; }"];
     [lines addObject:@"warn(){ printf '\\033[1;33m[!] %s\\033[0m\\n' \"$1\"; }"];
@@ -79,9 +82,9 @@
         [lines addObject:@"export PATH=\"$SPARK_ROOT/usr/lib/llvm-16/bin:$SPARK_ROOT/usr/bin:$SPARK_ROOT/bin:$SPARK_ROOT/helpers:$PATH\""];
         // 平铺布局下（theos-root/…）上面这几个目录可能都不存在，
         // 这里把已知的组件目录按存在性逐个补进 PATH，避免 make/ldid/clang 找不到。
-        [lines addObject:@"for d in \"$SPARK_TC/theos-root/usr/bin\" \"$SPARK_TC/ollvm/bin\" "
-                      "\"$SPARK_TC/bin-lld\" \"$SPARK_TC/bin\" \"$SPARK_TC/helpers\" "
-                      "\"$SPARK_TC/swift-toolchain/usr/bin\" \"$SPARK_TC/ios-tools/usr/bin\" "
+        [lines addObject:@"for d in \"$SPARK_TC/swift-toolchain/usr/bin\" \"$SPARK_TC/theos-root/usr/bin\" "
+                      "\"$SPARK_TC/ollvm/bin\" \"$SPARK_TC/bin-lld\" \"$SPARK_TC/bin\" "
+                      "\"$SPARK_TC/helpers\" \"$SPARK_TC/ios-tools/usr/bin\" "
                       "\"$SPARK_TC/theos-full/bin\"; do "
                       "if [ \"$d\" = \"$SPARK_TC/bin-lld\" ]; then "
                       // 旧包里的 ld64 是 #! 脚本：iOS 没有 /bin/bash，exec 会 ENOENT。
@@ -153,11 +156,8 @@
                       "    continue; "
                       "  fi; "
                       "  if [ -d \"$d\" ]; then warn \"SDK $n 不完整，重新复制\"; rm -rf \"$d\"; fi; "
-                      "  avail=$(df -Pm \"$THEOS\" 2>/dev/null | awk 'NR==2{print $4}'); "
-                      "  need=$(du -sm \"$s\" 2>/dev/null | awk '{print $1}'); "
-                      "  if [ -n \"$avail\" ] && [ -n \"$need\" ] && [ \"$avail\" -lt \"$need\" ]; then "
-                      "    warn \"空间不足：需要 ${need}MB，可用 ${avail}MB —— 跳过 $n\"; continue; "
-                      "  fi; "
+                      "  # 空间检查交给 cp 自己报错：设备上不一定有 df/du/awk。 "
+
                       "  say \"复制 SDK $n（${need:-?}MB）\"; "
                       "  if cp -R \"$s\" \"$THEOS/sdks/\" 2>/dev/null; then "
                       "    ok \"SDK $n 就绪\"; "
@@ -180,17 +180,21 @@
         // 很多版本不认 -V，失败后静默输出空 → SYSROOT 没设上，
         // 后面 make 就会报「chosen SYSROOT does not exist」或直接挑错 SDK。
         // 改成把版本号拆成主/次两段，用 POSIX 的 sort -n 排序，任何 busybox 都支持。
+        // 纯 bash 选最新 SDK：设备工具链不一定带 sort/cut/awk，调用它们就是在
+        // 赌运气（缺一个 → SYSROOT 空 → make 报 chosen SYSROOT does not exist）。
         [lines addObject:@"if [ -z \"${SYSROOT:-}\" ] && [ -n \"${THEOS:-}\" ]; then "
-                      "sdk=$(ls -d \"$THEOS\"/sdks/iPhoneOS*.sdk 2>/dev/null | while IFS= read -r s; do "
-                      "  v=${s##*iPhoneOS}; v=${v%.sdk}; "
-                      "  maj=${v%%.*}; rest=${v#*.}; min=${rest%%.*}; "
-                      "  case \"$maj\" in ''|*[!0-9]*) maj=0;; esac; "
-                      "  case \"$min\" in ''|*[!0-9]*) min=0;; esac; "
-                      "  printf '%s %s %s\\n' \"$maj\" \"$min\" \"$s\"; "
-                      "done | sort -n -k1,1 -k2,2 | tail -1 | cut -d' ' -f3-); "
-                      "[ -n \"$sdk\" ] && export SYSROOT=\"$sdk\" && export THEOS_SDK=\"$sdk\"; fi"];
-        // SYSROOT 同样必须硬性拦截 —— 没有 SDK 时 make 会报
-        // 「chosen SYSROOT does not exist」或者干脆挑到一个空目录。
+                      "  __sdk=\"\"; __best=-1; "
+                      "  for __s in \"$THEOS\"/sdks/iPhoneOS*.sdk; do "
+                      "    [ -d \"$__s\" ] || continue; "
+                      "    __v=${__s##*iPhoneOS}; __v=${__v%.sdk}; "
+                      "    __maj=${__v%%.*}; __rest=${__v#*.}; __min=${__rest%%.*}; "
+                      "    case \"$__maj\" in ''|*[!0-9]*) continue;; esac; "
+                      "    case \"$__min\" in ''|*[!0-9]*) __min=0;; esac; "
+                      "    __score=$((__maj*1000+__min)); "
+                      "    if [ \"$__score\" -gt \"$__best\" ]; then __best=$__score; __sdk=\"$__s\"; fi; "
+                      "  done; "
+                      "  [ -n \"$__sdk\" ] && export SYSROOT=\"$__sdk\" && export THEOS_SDK=\"$__sdk\"; "
+                      "fi"];
         [lines addObject:@"if [ -z \"${SYSROOT:-}\" ]; then "
                       "warn '没找到 iPhoneOS SDK'; "
                       "warn '需要 \"$THEOS/sdks\" 或运行时顶层 sdks/ 里有完整的 iPhoneOS*.sdk'; "
@@ -317,13 +321,8 @@
     [lines addObject:@"export THEOS_PLATFORM_DEB_COMPRESSION_LEVEL=1"];
 
     // A6：内存遥测（Rein 的 boot.js 每 30s 打 rss/heap，这里跟着 make 一起跑）
-    [lines addObject:@"memwatch() { while kill -0 $$ 2>/dev/null; do "
-                     "  if [ -r /proc/meminfo ]; then "
-                     "    awk \'/MemAvailable/{printf \"    [mem] 可用 %d MB\\n\", $2/1024}\' /proc/meminfo; "
-                     "  else "
-                     "    vm_stat 2>/dev/null | awk \'/Pages free/{gsub(\"\\.\",\"\",$3); printf \"    [mem] 可用 %d MB\\n\", $3*16384/1048576}\'; "
-                     "  fi; sleep 15; done; }"];
-    [lines addObject:@"memwatch & MEMPID=$!"];
+    // 内存遥测（memwatch）依赖 awk/vm_stat，设备上不一定有，直接去掉，避免日志被
+    // 「awk: command not found」刷屏。
     [lines addObject:@"say '开始编译'"];
     [lines addObject:[NSString stringWithFormat:@"echo '+ %@'", makeCmd]];
     // 计时统一用 __rb_begin（脚本开头已设置），这里不再定义重复变量
@@ -335,11 +334,11 @@
     [lines addObject:@"__rb_make_ok=1"];
     [lines addObject:[makeCmd stringByAppendingString:@" || __rb_make_ok=0"]];
     [lines addObject:@"if [ \"$__rb_make_ok\" = \"0\" ]; then "
-                  "  __rb_t=$(($(date +%s) - __rb_begin)); "
+                  "  __rb_t=$(($(now) - __rb_begin)); "
                   "  warn \"make 失败（$__rb_t 秒）—— 往上找 error: 行\"; "
                   "  exit 6; "
                   "fi"];
-    [lines addObject:@"ok \"编译通过（$(($(date +%s) - __rb_begin)) 秒）\""];
+    [lines addObject:@"ok \"编译通过（$(($(now) - __rb_begin)) 秒）\""];
 
     // ---- 签名 ----
     if (options.signWithLdid) {
@@ -366,7 +365,7 @@
     [lines addObject:@"    dpkg-deb -I \"$d\" 2>/dev/null | grep -E 'Package:|Version:|Architecture:' | sed 's/^/      /' || true"];
     [lines addObject:@"  fi"];
     [lines addObject:@"done"];
-    [lines addObject:@"__rb_finish=$(date +%s)"];
+    [lines addObject:@"__rb_finish=$(now)"];
     [lines addObject:@"ok \"全部完成（总用时 $((__rb_finish - __rb_begin)) 秒）\""];
 
     return [lines componentsJoinedByString:@"\n"];

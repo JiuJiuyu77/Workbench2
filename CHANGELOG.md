@@ -1,3 +1,34 @@
+## 1.4.58 · Build363
+
+**自检报告读出来的四个问题：全在设备侧，逐个修**
+
+1.4.57 的构建自检（设备实测）：
+
+```
+[ok]  bash rc=0 WBSHELLOK / make rc=0 / clang rc=0 / perl rc=0 / dpkg-deb rc=0
+[!!]  ld64 rc=134  dyld: Library not loaded: @rpath/libxar.1.dylib      ← 原生探测没带 DYLD 环境，误报
+[!!]  swiftc rc=134 dyld: Library not loaded: @rpath/libSwiftDriverExecution.dylib
+logos.pl shebang = #!<...>/perl perl                                   ← /usr/bin/env perl 被改写坏了
+make SHELL=/bin/sh → make: /bin/sh: No such file or directory          ← 自检脚本里没有 SPARK_TC
+clang --version → dyld: Library not loaded: /usr/lib/libSystem.B.dylib ← PATH 先命中了 swift 的 clang
+```
+
+1. **自检脚本的 SHELL**：改成 `WB_SH=$(command -v bash)`（原来引用 `$SPARK_TC`，自检里没有这个
+   变量 → 退化成 /bin/sh → make 的每条 recipe 都报 No such file or directory）。
+2. **shebang 改写**：正确处理 `#!/usr/bin/env perl [-w]` —— 原来把 `env` 后面的 `perl` 当参数
+   留下，写出 `#!<perl> perl`，内核报 bad interpreter。
+3. **PATH 顺序**：`ollvm/bin` 排到 `swift-toolchain/usr/bin` 前面。Swift 工具链里那份 clang
+   在设备上跑不起来（`Library not loaded: /usr/lib/libSystem.B.dylib`），而 make 只看 PATH 上
+   叫 clang 的那份。
+4. **构建脚本不再依赖 awk/date**：内存遥测 memwatch（每 15 秒一次 awk）直接删掉；SYSROOT
+   选版本改成纯 bash 算术；`date` 缺失时退化成 0（以前会显示「失败（1796172182 秒）」）。
+5. **自检原生探测**：ld64 / swiftc 改到脚本里（带完整构建环境）再测，避免 @rpath 误报；
+   同时列出 awk / sed / grep / find / sort / date / tar / gzip 的可用性。
+6. `fetch_ios_tools.sh` 增加 coreutils / gawk / sed / findutils / grep / tar / gzip，
+   并补一个 `awk -> gawk` 别名（设备上的 Theos makefiles 会用 awk）。
+
+版本 1.4.58（363）。
+
 ## 1.4.57 · Build362
 
 **装上了，但 bash 被内核 SIGKILL（rc=137）—— 嵌套二进制缺 entitlements**

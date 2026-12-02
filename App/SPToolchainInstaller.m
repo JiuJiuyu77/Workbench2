@@ -144,21 +144,38 @@ static BOOL SPFixScriptShebang(NSString *path, NSString *perlPath) {
     NSString *txt = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
     if (!txt.length || ![txt hasPrefix:@"#!"]) return NO;
     NSRange nl = [txt rangeOfString:@"\n"];
-    if (nl.location == NSNotFound || nl.location > 200) return NO;
+    if (nl.location == NSNotFound || nl.location > 300) return NO;
     NSString *first = [txt substringToIndex:nl.location];
-    if ([first containsString:perlPath]) return NO;     // 已经是目标解释器
-    // 解释器后面的参数（`-w`、`-Ilib` 之类）要保留
-    NSString *afterHash = [first substringFromIndex:2];
-    NSRange spaceRange = [afterHash rangeOfString:@" "];
-    NSString *args = spaceRange.location == NSNotFound ? @"" : [afterHash substringFromIndex:spaceRange.location];
-    NSString *replacement = nil;
-    if ([afterHash containsString:@"perl"]) {
-        replacement = [[@"#!" stringByAppendingString:perlPath] stringByAppendingString:args];
-    } else if ([afterHash containsString:@"/bin/sh"] || [afterHash containsString:@"/bin/bash"]) {
-        BOOL hasSh = [NSFileManager.defaultManager isExecutableFileAtPath:@"/bin/sh"];
-        replacement = [[@"#!" stringByAppendingString:(hasSh ? @"/bin/sh" : perlPath)] stringByAppendingString:args];
+
+    // 解析 shebang：#!<interp> [args] 或 #!/usr/bin/env <interp> [args]
+    NSString *after = [first substringFromIndex:2];
+    after = [after stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    NSMutableArray<NSString *> *tokens = [NSMutableArray array];
+    for (NSString *raw in [after componentsSeparatedByString:@" "]) {
+        NSString *t = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if (t.length) [tokens addObject:t];
     }
-    if (!replacement.length || [replacement isEqualToString:first]) return NO;
+    if (!tokens.count) return NO;
+    if ([[tokens firstObject] hasSuffix:@"/env"]) [tokens removeObjectAtIndex:0];
+    if (!tokens.count) return NO;
+    NSString *interp = tokens.firstObject;
+    [tokens removeObjectAtIndex:0];
+    NSString *flags = [tokens componentsJoinedByString:@" "];
+
+    NSString *target = nil;
+    if ([interp containsString:@"perl"]) {
+        target = perlPath;
+    } else if ([interp hasSuffix:@"/sh"] || [interp hasSuffix:@"/bash"] ||
+               [interp isEqualToString:@"sh"] || [interp isEqualToString:@"bash"]) {
+        target = [NSFileManager.defaultManager isExecutableFileAtPath:@"/bin/sh"] ? @"/bin/sh" : perlPath;
+    }
+    if (!target.length) return NO;
+
+    NSString *replacement = flags.length
+        ? [NSString stringWithFormat:@"#!%@ %@", target, flags]
+        : [@"#!" stringByAppendingString:target];
+    if ([replacement isEqualToString:first]) return NO;
+
     NSString *updated = [replacement stringByAppendingString:[txt substringFromIndex:nl.location]];
     return [updated writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
 }
@@ -422,10 +439,12 @@ static NSArray<NSString *> *SPComponentPathEntries(NSString *componentId) {
     NSString *root = self.installRoot;
     // 优先用 Swift 6.x 自带的 clang-21（更新的 C/C++/ObjC 前端）；
     // 没有时回落到 theos-root 的 clang-16。
-    addDir([root stringByAppendingPathComponent:@"swift-toolchain/usr/bin"]);
-    // 最新前端与链接器：clang 23（OLLVM 包，不传 -irobf 即普通 clang）+ ld64.lld
+    // **OLLVM clang 23 优先**：swift-toolchain 里那份 clang 在设备上会因
+    // 「Library not loaded: /usr/lib/libSystem.B.dylib」跑不起来，而 make 里
+    // 只要 PATH 上叫 clang 就会用它 —— 所以把 ollvm/bin 排在 swift-toolchain 前面。
     addDir([root stringByAppendingPathComponent:@"bin-lld"]);
     addDir([root stringByAppendingPathComponent:@"ollvm/bin"]);
+    addDir([root stringByAppendingPathComponent:@"swift-toolchain/usr/bin"]);
     // 从 iOS 软件源补进来的新版 perl / make / dpkg / cctools / tapi（存在才生效）
     addDir([root stringByAppendingPathComponent:@"ios-tools/usr/bin"]);
     addDir([root stringByAppendingPathComponent:@"ios-tools/usr/sbin"]);
