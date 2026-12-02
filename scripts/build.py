@@ -123,6 +123,30 @@ if _bundled_tc.is_dir() and any(_bundled_tc.iterdir()):
         'source': 'SparkTheosRuntimeV3',
     }, ensure_ascii=False))
     _sz = sum(f.stat().st_size for f in _bundled_tc.rglob('*') if f.is_file() and not f.is_symlink())
+    # ---- Swift 工具链瘦身 ----
+    # 原生产物约 1.2 GB（压缩后），整包会超过 GitHub Release 单文件 2 GB 上限。
+    # 只保留「编译 iOS 目标」必需的部分：
+    #   usr/bin          swiftc / swift-frontend / clang / ld …
+    #   usr/lib/swift/host     编译器自身的运行时（@rpath 依赖在这里）
+    #   usr/lib/swift/iphoneos 目标 stdlib（编译产物链接用）
+    _swift = _tc_dest / 'swift-toolchain'
+    if _swift.is_dir():
+        _before = sum(f.stat().st_size for f in _swift.rglob('*') if f.is_file() and not f.is_symlink())
+        for _rel in ('usr/lib/swift/macosx', 'usr/lib/swift/watchos', 'usr/lib/swift/tvos',
+                     'usr/lib/swift/xros', 'usr/lib/swift/appletvsimulator',
+                     'usr/lib/swift/watchsimulator', 'usr/lib/swift/maccatalyst',
+                     'usr/lib/swift_static', 'usr/share', 'usr/lib/lldb',
+                     'usr/lib/sourcekitdInProc.framework', 'usr/lib/libSourceKitdInProc.dylib',
+                     'usr/lib/swift/linux', 'usr/lib/swift/android', 'usr/lib/swift/wasi'):
+            _d = _swift / _rel
+            if _d.exists():
+                shutil.rmtree(_d, ignore_errors=True) if _d.is_dir() else _d.unlink(missing_ok=True)
+        # 静态库 / 调试符号 / 文档：设备端链接用不到
+        for _f in list(_swift.rglob('*.a')) + list(_swift.rglob('*.dSYM')):
+            shutil.rmtree(_f, ignore_errors=True) if _f.is_dir() else _f.unlink(missing_ok=True)
+        _after = sum(f.stat().st_size for f in _swift.rglob('*') if f.is_file() and not f.is_symlink())
+        print('Swift toolchain pruned: %.0f MB -> %.0f MB' % (_before/1048576.0, _after/1048576.0))
+
     print('Bundled toolchain: %d files, %.1f MB (swiftc=%s)' % (
         sum(1 for _ in _tc_dest.rglob('*')), _sz / 1048576.0,
         'yes' if (_tc_dest / 'swift-toolchain/usr/bin/swiftc').exists() else 'no'))

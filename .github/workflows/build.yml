@@ -325,6 +325,15 @@ jobs:
           echo "---- 产物 ----"
           ls -lh build/*.ipa 2>/dev/null || true
 
+      - name: 检查 ipa 体积（GitHub Release 单文件上限 2 GiB）
+        run: |
+          set -euo pipefail
+          SZ=$(stat -f%z build/*.ipa)
+          echo "IPA bytes: $SZ ($(python3 -c "print(round($SZ/1048576,1))") MB)"
+          if [ "$SZ" -ge 2147483648 ]; then
+            echo "::error::IPA 超过 2 GiB，Release 会拒绝上传（当前 $SZ）"; exit 1
+          fi
+
       - name: 核验 ipa 内容
         run: |
           set -euo pipefail

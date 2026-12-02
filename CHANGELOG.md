@@ -19,6 +19,11 @@ CI 步骤改为：带 token 取该仓库最新未过期的 `SwiftToolchain` arti
 `BundledToolchain/swift-toolchain`。
 （artifact 下载 URL 自带 SAS 签名，**不能**再带 Authorization 头，否则 401。）
 
+**体积**：原生产物约 1.2 GB（压缩后），整包会超过 GitHub Release 单文件 2 GiB 上限
+（第一次 CI 就是卡在 `size must be less than 2147483648`）。打包时裁掉与 iOS 目标无关的
+部分：`usr/lib/swift/{macosx,watchos,tvos,xros,*simulator}`、`swift_static`、`usr/share`、
+`lldb`、`sourcekitdInProc`、全部 `*.a` 与 `*.dSYM`。CI 另外加了 IPA 体积守卫。
+
 设备侧同步：
 - `runtimeEnvironment` 把 `swift-toolchain/usr/lib/swift/host`、`.../iphoneos` 加进
   `DYLD_LIBRARY_PATH` / `LD_LIBRARY_PATH` —— 编译器的 `@rpath` 库就在这里；
