@@ -200,10 +200,20 @@ jobs:
           # artifact 里套了一层 SwiftToolchain.zip
           unzip -q SwiftToolchain.zip -d /tmp/swx
           if [ -f /tmp/swx/SwiftToolchain.zip ]; then unzip -q /tmp/swx/SwiftToolchain.zip -d /tmp/swx/inner; else mv /tmp/swx/* /tmp/swx/inner/ 2>/dev/null || true; fi
-          # 找到含 usr/bin/swiftc 的那一层
-          SRC="$(dirname "$(dirname "$(find /tmp/swx -path '*/usr/bin/swiftc' -type f | head -1)")")"
-          [ -n "$SRC" ] || { echo "::error::产物里没有 usr/bin/swiftc"; find /tmp/swx -maxdepth 3 -type d | head -20; exit 1; }
+          echo "---- /tmp/swx 结构 ----"
+          find /tmp/swx -maxdepth 4 -type d | head -30
+          # 找到含 usr/bin/swiftc 的那一层（zip 里可能是软链，find -type f 会漏，这里两种都收）
+          CAND="$(find /tmp/swx -path '*/usr/bin/swiftc' \( -type f -o -type l \) | head -1)"
+          [ -n "$CAND" ] || { echo "::error::产物里没有 usr/bin/swiftc"; ls -la /tmp/swx | head; exit 1; }
+          # CAND=<root>/usr/bin/swiftc → 取 root
+          SRC="$(cd "$(dirname "$CAND")/../.." && pwd)"
+          echo "==> swift 根目录：$SRC"
           cp -R "$SRC/." BundledToolchain/swift-toolchain/
+          # 软链在 zip 里可能被压成普通文件/断链，这里把关键项解引用成真实文件
+          for t in swiftc swift-frontend clang clang++; do
+            f="BundledToolchain/swift-toolchain/usr/bin/$t"
+            if [ -L "$f" ]; then cp -L "$f" "$f.tmp" && mv "$f.tmp" "$f"; fi
+          done
           chmod -R u+rwX,go+rX BundledToolchain/swift-toolchain
           test -x BundledToolchain/swift-toolchain/usr/bin/swiftc || { echo "::error::缺 swiftc"; exit 1; }
           echo "swiftc: $(BundledToolchain/swift-toolchain/usr/bin/swiftc --version 2>&1 | head -1 || echo '（macOS 上无法运行，跳过）')"
