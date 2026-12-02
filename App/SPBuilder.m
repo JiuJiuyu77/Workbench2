@@ -248,7 +248,7 @@
     }
     if (SPHasSwiftSource) {
         [lines addObject:@"if ! command -v swiftc >/dev/null 2>&1; then "
-                      "  warn '工程含 Swift 源码，但本包不内置 Swift 编译器（iOS 上跑不了 macOS 版 swiftc）—— 请改用 ObjC/C/Logos，或在 macOS 上编译 Swift 工程'; exit 7; "
+                      "  warn '工程含 Swift 源码，但工具链里没有 swiftc —— 请到「设置 → 工具链」安装 Swift 组件'; exit 7; "
                       "fi"];
     }
 

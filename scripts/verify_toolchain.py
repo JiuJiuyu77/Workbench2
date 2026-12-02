@@ -26,6 +26,7 @@ REQUIRED_FILES = [
     'ollvm/bin/clang',
     'reverse/bin/mt-macho',
     'helpers/bash',
+    'swift-toolchain/usr/bin/swiftc',
 ]
 # 至少要有一个（二选一存在即通过）
 ALTERNATIVES = [
@@ -40,6 +41,7 @@ MACHO_MAGICS = {
 }
 # 应当是 Mach-O 的项（脚本类如 logos.pl / perl 脚本除外）
 MACHO_REQUIRED = [
+    'swift-toolchain/usr/bin/swiftc',
     'ollvm/bin/clang',
     'helpers/bash',
     'reverse/bin/mt-macho',

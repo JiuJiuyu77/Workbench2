@@ -1,3 +1,20 @@
+## 1.4.61 · Build366
+
+**回滚 1.4.60：把内置 Swift 工具链放回去**
+
+上一版为了瘦身把 `Toolchain/swift-toolchain` 整个删了，那是错的 —— 用户要的是「能编译
+Swift 工程」，不是「包更小」。本版原样恢复：
+
+- 打包重新包含 `swift-toolchain`（`swiftc` 与标准库都在）；
+- `verify_toolchain.py` 重新把 `swift-toolchain/usr/bin/swiftc` 列为必需项与 Mach-O 必检项；
+- 组件下载列表恢复「Swift 6.4.3 工具链」；
+- 健康检查恢复对 swiftc 的判定（缺失即 Fail）；
+- 构建脚本恢复原文案「请到「设置 → 工具链」安装 Swift 组件」。
+
+IPA 体积回到约 1.09 GB。
+
+版本 1.4.61（366）。
+
 ## 1.4.60 · Build365
 
 **Swift 工具链是 macOS 托管的（1.96 GB，设备上根本跑不起来）——移除**

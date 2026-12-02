@@ -175,12 +175,12 @@ static BOOL WBFileExists(NSString *p) {
                                      detail:exists ? row[1] : [@"缺少 " stringByAppendingString:row[1]]
                                        hint:exists ? nil : @"全内置版本应自带该项，请重新安装 ipa"]];
     }
-    // Swift 编译器：iOS 上没有能跑的原生 swiftc（官方 Swift 工具链是 macOS 托管的），
-    // 这里只作提示，不判失败 —— ObjC / C / Logos 工程完全不受影响。
+    // Swift 编译器（内置 swift-toolchain）
     [items addObject:[WBHealthItem item:@"swiftc" title:@"Swift 编译器"
-                                  level:WBHealthLevelWarn
-                                 detail:@"本包不内置（iOS 上无法运行 macOS 版 swiftc）"
-                                   hint:@"Swift 工程请用 macOS 的 Xcode / Theos 编译；ObjC、C、Logos 工程不受影响"]];
+                                  level:WBFileExists([tc stringByAppendingPathComponent:@"swift-toolchain/usr/bin/swiftc"])
+                                        ? WBHealthLevelOK : WBHealthLevelFail
+                                 detail:@"swift-toolchain/usr/bin/swiftc"
+                                   hint:@"内置工具链应自带，请重新安装 ipa"]];
 
     // 4. 运行时（iSH 沙盒 / JIT / 基础命令）
     BOOL hasRootfs = WBFileExists([root stringByAppendingPathComponent:@"iSH/alpine-minirootfs-3.21.0-aarch64.tar.gz"]);
