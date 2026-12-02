@@ -539,12 +539,12 @@ if not args.simulator:
     # rules.mk 会检查 `$(THEOS)/vendor/include/.git` 和 `vendor/lib/.git` 是否存在，
     # 缺了就直接报「vendor/include and/or vendor/lib directories are missing」
     # （我们解包出来的运行时没有这两个子模块的 .git 标记）。
-    for _rel in ('theos-full', 'theos-root/theos'):
-        _v = app / 'Toolchain' / _rel / 'vendor'
-        if not _v.is_dir():
+    for _rel in ('theos-full', 'theos', 'theos-root/theos'):
+        _src = app / 'Toolchain' / _rel
+        if not (_src / 'makefiles/common.mk').is_file():
             continue
         for _sub in ('include', 'lib'):
-            _d = _v / _sub
+            _d = _src / 'vendor' / _sub
             _d.mkdir(parents=True, exist_ok=True)
             (_d / '.git').write_text('')
 
