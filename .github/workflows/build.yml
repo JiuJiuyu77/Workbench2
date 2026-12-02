@@ -195,8 +195,8 @@ jobs:
           done
           test -x BundledToolchain/ollvm/bin/clang || { echo "::error::缺 ollvm/bin/clang"; exit 1; }
           # Swift 工具链：预解包的 usr/ 布局，直接展开即可（安装器按 swift-toolchain/usr/bin 找 swiftc）
-          rm -rf BundledToolchain/swift-toolchain /tmp/swx
-          mkdir -p BundledToolchain/swift-toolchain /tmp/swx
+          rm -rf /tmp/swx
+          mkdir -p /tmp/swx
           # artifact 里套了一层 SwiftToolchain.zip
           unzip -q SwiftToolchain.zip -d /tmp/swx
           if [ -f /tmp/swx/SwiftToolchain.zip ]; then unzip -q /tmp/swx/SwiftToolchain.zip -d /tmp/swx/inner; else mv /tmp/swx/* /tmp/swx/inner/ 2>/dev/null || true; fi
@@ -208,16 +208,21 @@ jobs:
           # CAND=<root>/usr/bin/swiftc → 取 root
           SRC="$(cd "$(dirname "$CAND")/../.." && pwd)"
           echo "==> swift 根目录：$SRC"
-          cp -R "$SRC/." BundledToolchain/swift-toolchain/
-          # 软链在 zip 里可能被压成普通文件/断链，这里把关键项解引用成真实文件
+          # 解引用关键软链，裁掉与 iOS 目标无关的部分，打包成可下载组件
           for t in swiftc swift-frontend clang clang++; do
-            f="BundledToolchain/swift-toolchain/usr/bin/$t"
+            f="$SRC/usr/bin/$t"
             if [ -L "$f" ]; then cp -L "$f" "$f.tmp" && mv "$f.tmp" "$f"; fi
           done
-          chmod -R u+rwX,go+rX BundledToolchain/swift-toolchain
-          test -x BundledToolchain/swift-toolchain/usr/bin/swiftc || { echo "::error::缺 swiftc"; exit 1; }
-          echo "swiftc: $(BundledToolchain/swift-toolchain/usr/bin/swiftc --version 2>&1 | head -1 || echo '（macOS 上无法运行，跳过）')"
-          du -sh BundledToolchain/swift-toolchain
+          for d in usr/lib/swift/macosx usr/lib/swift/watchos usr/lib/swift/tvos \
+                   usr/lib/swift/xros usr/lib/swift_static usr/share usr/lib/lldb; do
+            rm -rf "$SRC/$d" 2>/dev/null || true
+          done
+          find "$SRC" -name '*.dSYM' -prune -exec rm -rf {} + 2>/dev/null || true
+          rm -rf /tmp/swpkg && mkdir -p /tmp/swpkg/swift-toolchain
+          cp -R "$SRC/." /tmp/swpkg/swift-toolchain/
+          tar czf SwiftToolchain.tar.gz -C /tmp/swpkg .
+          ls -lh SwiftToolchain.tar.gz
+          test -x /tmp/swpkg/swift-toolchain/usr/bin/swiftc || { echo "::error::缺 swiftc"; exit 1; }
           echo "---- 关键组件自检 ----"
           for f in theos-root/usr/bin/clang-16 theos-root/usr/bin/ldid theos-root/usr/bin/make theos-root/usr/bin/perl ollvm/bin/clang reverse/bin/mt-macho; do
             if [ -e "BundledToolchain/$f" ]; then echo "  OK  $f"; else echo "  MISS $f"; fi
@@ -354,6 +359,15 @@ jobs:
           path: build/*.ipa
           if-no-files-found: error
           retention-days: 30
+
+      - name: 上传 Swift 组件（iOS 原生）
+        if: hashFiles('SwiftToolchain.tar.gz') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: SwiftToolchain
+          path: SwiftToolchain.tar.gz
+          if-no-files-found: warn
+          retention-days: 90
 
       - name: 失败时打印日志尾部
         if: failure()

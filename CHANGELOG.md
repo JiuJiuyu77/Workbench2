@@ -1,33 +1,28 @@
 ## 1.4.61 · Build366
 
-**换成「能在 iOS 上跑」的 Swift 工具链（原来那份是 macOS 版）**
+**Swift 换成 iOS 原生版，并改成按需下载（内置会让 IPA 超过 2 GiB 上限）**
 
-1.4.60 我删掉 Swift 是错的 —— 需求是「Swift 能编」，不是「包更小」。本版把 Swift 真正修好：
+1.4.60 删掉 Swift 是错的，需求是「Swift 能编」。本版真正修好：
 
 **根因**：CI 一直下载的 `SwiftToolchain.tar.gz` 是 **macOS 托管的 Swift**
-（`LC_BUILD_VERSION platform=1(macOS)`，依赖 `@rpath/libSwiftDriverExecution.dylib`、
-`/usr/lib/libSystem.B.dylib`），iOS 上 dyld 必然报 Library not loaded。
+（`LC_BUILD_VERSION platform=1(macOS)`、依赖 `@rpath/libSwiftDriverExecution.dylib`
+与 `/usr/lib/libSystem.B.dylib`），iOS 上 dyld 必然报 Library not loaded。
 
-**改法**：改用 **iOS 原生** 的 Swift 工具链（`SHADOW-MAN-XY/swift-toolchain-ios` 的 CI 产物）：
-
-- Swift 6.4.3、`LC_BUILD_VERSION minos=16.0 platform=iOS`、arm64；
-- 自带 iOS stdlib（`lib/swift/iphoneos/libswiftCore.dylib` 等），不依赖系统 Swift runtime；
-- 纯命令行（`swiftc` / `swift-frontend` / `clang` / `ld`），不是 .app。
-
-CI 步骤改为：带 token 取该仓库最新未过期的 `SwiftToolchain` artifact → 解外层 zip →
-解开内层 `SwiftToolchain.zip` → 找到含 `usr/bin/swiftc` 的那层 → 复制进
-`BundledToolchain/swift-toolchain`。
-（artifact 下载 URL 自带 SAS 签名，**不能**再带 Authorization 头，否则 401。）
-
-**体积**：原生产物约 1.2 GB（压缩后），整包会超过 GitHub Release 单文件 2 GiB 上限
-（第一次 CI 就是卡在 `size must be less than 2147483648`）。打包时裁掉与 iOS 目标无关的
-部分：`usr/lib/swift/{macosx,watchos,tvos,xros,*simulator}`、`swift_static`、`usr/share`、
-`lldb`、`sourcekitdInProc`、全部 `*.a` 与 `*.dSYM`。CI 另外加了 IPA 体积守卫。
-
-设备侧同步：
-- `runtimeEnvironment` 把 `swift-toolchain/usr/lib/swift/host`、`.../iphoneos` 加进
-  `DYLD_LIBRARY_PATH` / `LD_LIBRARY_PATH` —— 编译器的 `@rpath` 库就在这里；
-- 自检里 `swiftc --version` 输出 4 行，dyld 报错会直接显示出来。
+**改法**
+1. CI 改为拉 **iOS 原生** 的 Swift 6.4.3 工具链（`SHADOW-MAN-XY/swift-toolchain-ios`
+   的 Actions 产物）：`platform=iOS`、`minos=16.0`、arm64、自带 iOS stdlib、纯命令行。
+   artifact 的下载 URL 自带 SAS 签名，**不能**再带 Authorization 头（否则 401）。
+2. 该产物解包 3.7 GB、压进 IPA 后 2.1 GB，**超过 GitHub Release 单文件 2 GiB 上限**
+   （第一次 CI 实测 2113.3 MB 被拒）。因此改为 **不内置**：
+   - CI 裁掉 macosx/watchos/tvos/xros/simulator/swift_static/share/lldb 与 `*.dSYM`
+     后打成 `SwiftToolchain.tar.gz`，作为构建产物上传（artifact `SwiftToolchain`）；
+   - 设备端「工具链 → 可安装组件 → Swift 6.4.3 工具链（iOS 原生）」按需下载，
+     落到 `Documents/Workbench/Toolchain/swift-toolchain`，由安装器补签后使用。
+   - 下载地址指向 `releases/download/swift-6.4.3-ios/SwiftToolchain.tar.gz`。
+3. `runtimeEnvironment` 把 `swift-toolchain/usr/lib/swift/host` 与 `.../iphoneos`
+   加进 `DYLD_LIBRARY_PATH` / `LD_LIBRARY_PATH` —— 编译器的 `@rpath` 库在这里，
+   否则即使二进制正确也会 `Library not loaded`。
+4. CI 增加 IPA 体积守卫（≥2 GiB 直接失败并给出实际字节数），避免又白跑一轮。
 
 版本 1.4.61（366）。
 
