@@ -546,7 +546,10 @@ if not args.simulator:
         for _sub in ('include', 'lib'):
             _d = _src / 'vendor' / _sub
             _d.mkdir(parents=True, exist_ok=True)
-            (_d / '.git').write_text('')
+            # 已有的 .git（可能是目录/真实子模块）别动，只补缺失的
+            _mark = _d / '.git'
+            if not _mark.exists():
+                _mark.write_text('')
 
     # ---- 可执行位 / 缺失的 helpers ----
     # theos-full/bin 里的脚本（logos.pl / dm.pl…）解包后是 0644，make 直接 exec 会
