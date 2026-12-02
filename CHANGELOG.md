@@ -1,3 +1,32 @@
+## 1.4.59 · Build364
+
+**make 真的跑起来了，卡在两处：Theos 的 vendor 目录 + shebang 解释器路径长度**
+
+1.4.58 自检（设备）：
+
+```
+make SHELL=…/Toolchain/helpers/bash
+==> Cleaning…
+==> Error: The vendor/include and/or vendor/lib directories are missing.
+   Please run …/bin/update-theos
+make: *** [makefiles/master/rules.mk:84: before-all] Error 1
+```
+
+1. **vendor 目录**：Theos 的 `rules.mk:84` 检查 `$(THEOS)/vendor/include/.git` 与
+   `vendor/lib/.git` 是否存在（正常安装里它们是子模块）。我们解包出来的运行时没有这两个
+   `.git` 标记。构建时补齐：`vendor/include/.git`、`vendor/lib/.git`（空文件即可）。
+2. **shebang 解释器路径被内核截断**：日志里
+   `…/logos.pl: /private/…/usr/bin/pe: bad interpreter: Operation not permitted`
+   —— 解释器写的是 `perl`，但只到 `pe` 就断了。XNU 对 shebang 解释器路径有长度上限，
+   而我们 bundle 里 perl 的路径正好 **127 字节**，超限被截断。
+   修法：在 App 沙盒根目录建一个**短软链** `$HOME/.wb/perl`（约 85 字节）与
+   `$HOME/.wb/bash`，把所有脚本（`$THEOS/bin/*.pl`、`*.sh`，包括 logos.pl、
+   gen-commands.pl、convert_xml_plist.sh、package_version.sh、fakeroot.sh）的 shebang
+   改写成这两个短路径；`#!/usr/bin/env perl` 也一并归一到 `#!<短链>`（不再残留 ` perl` 参数）。
+3. 自检里继续打印解释器短链与 vendor 状态，方便下次核对。
+
+版本 1.4.59（364）。
+
 ## 1.4.58 · Build363
 
 **自检报告读出来的四个问题：全在设备侧，逐个修**

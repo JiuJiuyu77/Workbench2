@@ -180,7 +180,7 @@ info = {
     'CFBundleExecutable': 'Workbench', 'CFBundleIdentifier': args.bundle_id,
     'CFBundleName': 'Workbench', 'CFBundleDisplayName': 'Workbench',
     'CFBundleDevelopmentRegion': 'zh-Hans', 'CFBundleLocalizations': ['zh-Hans', 'en'],
-    'NSCameraUsageDescription': '拍摄照片用于项目文件、截图记录与问题反馈。', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.4.58', 'CFBundleVersion': '363', 'WorkbenchEdition': 'opensource',
+    'NSCameraUsageDescription': '拍摄照片用于项目文件、截图记录与问题反馈。', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.4.59', 'CFBundleVersion': '364', 'WorkbenchEdition': 'opensource',
     'CFBundleDocumentTypes': [{'CFBundleTypeName':'Workbench Files','CFBundleTypeRole':'Editor','LSHandlerRank':'Alternate','LSItemContentTypes':['public.data','public.archive','public.source-code']}],
     'CFBundleURLTypes': [{'CFBundleURLName':'Workbench Incoming','CFBundleURLSchemes':['workbench', 'workbench']}],
     'BGTaskSchedulerPermittedIdentifiers': ['com.HuQing.Workbench.ai.processing'],
@@ -534,6 +534,19 @@ if not args.simulator:
                         capture_output=True, text=True)
     print(_r.stdout.strip() or _r.stderr.strip() or 'strip_macho_signatures: 无输出')
     print('Mach-O unsigned (whole bundle) in %.1fs' % (time.time() - _sign_started))
+
+    # ---- Theos 的 vendor 目录 ----
+    # rules.mk 会检查 `$(THEOS)/vendor/include/.git` 和 `vendor/lib/.git` 是否存在，
+    # 缺了就直接报「vendor/include and/or vendor/lib directories are missing」
+    # （我们解包出来的运行时没有这两个子模块的 .git 标记）。
+    for _rel in ('theos-full', 'theos-root/theos'):
+        _v = app / 'Toolchain' / _rel / 'vendor'
+        if not _v.is_dir():
+            continue
+        for _sub in ('include', 'lib'):
+            _d = _v / _sub
+            _d.mkdir(parents=True, exist_ok=True)
+            (_d / '.git').write_text('')
 
     # ---- 可执行位 / 缺失的 helpers ----
     # theos-full/bin 里的脚本（logos.pl / dm.pl…）解包后是 0644，make 直接 exec 会

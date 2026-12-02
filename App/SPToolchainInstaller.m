@@ -139,8 +139,26 @@ static BOOL SPLooksLikeScript(NSString *path) {
 
 /// 把脚本首行的解释器改成 perlPath（只处理 perl / sh 两种 shebang）。
 /// 返回 YES 表示真的改了。
-static BOOL SPFixScriptShebang(NSString *path, NSString *perlPath) {
-    if (!perlPath.length) return NO;
+/// 解释器路径必须短：XNU 对 shebang 解释器路径的长度上限很小（实测 127 字节的
+/// bundle 路径会被截断，报 “bad interpreter: Operation not permitted”）。
+/// 在 App 沙盒根目录建一个短软链（~85 字节）当解释器，脚本 shebang 指向它。
+static NSString *SPShortToolLink(NSString *realPath) {
+    if (!realPath.length) return nil;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@".wb"];
+    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSString *link = [dir stringByAppendingPathComponent:realPath.lastPathComponent];
+    NSString *existing = [fm destinationOfSymbolicLinkAtPath:link error:NULL];
+    if (![existing isEqualToString:realPath]) {
+        [fm removeItemAtPath:link error:NULL];
+        [fm createSymbolicLinkAtPath:link withDestinationPath:realPath error:NULL];
+    }
+    if (link.length >= 120) return nil;   // 还是太长就不用，避免必然的 EPERM
+    return link;
+}
+
+static BOOL SPFixScriptShebang(NSString *path, NSString *perlPath, NSString *bashPath) {
+    if (!perlPath.length && !bashPath.length) return NO;
     NSString *txt = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
     if (!txt.length || ![txt hasPrefix:@"#!"]) return NO;
     NSRange nl = [txt rangeOfString:@"\n"];
@@ -164,10 +182,15 @@ static BOOL SPFixScriptShebang(NSString *path, NSString *perlPath) {
 
     NSString *target = nil;
     if ([interp containsString:@"perl"]) {
-        target = perlPath;
+        target = SPShortToolLink(perlPath) ?: perlPath;
     } else if ([interp hasSuffix:@"/sh"] || [interp hasSuffix:@"/bash"] ||
                [interp isEqualToString:@"sh"] || [interp isEqualToString:@"bash"]) {
-        target = [NSFileManager.defaultManager isExecutableFileAtPath:@"/bin/sh"] ? @"/bin/sh" : perlPath;
+        if ([NSFileManager.defaultManager isExecutableFileAtPath:@"/bin/sh"]) {
+            target = @"/bin/sh";
+        } else if (bashPath.length) {
+            // 设备上没有 /bin/sh：改用工具链的 bash（同样走短路径软链）
+            target = SPShortToolLink(bashPath) ?: bashPath;
+        }
     }
     if (!target.length) return NO;
 
@@ -181,6 +204,16 @@ static BOOL SPFixScriptShebang(NSString *path, NSString *perlPath) {
 }
 
 /// 工具链里真实可执行的 perl（用于改写脚本 shebang）。
+/// 工具链里真实可执行的 bash（/bin/sh 不存在时给 sh 脚本用）。
+- (NSString *)realBashPath {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    for (NSString *rel in @[@"helpers/bash", @"theos-root/usr/bin/bash", @"bin/bash"]) {
+        NSString *p = [self.installRoot stringByAppendingPathComponent:rel];
+        if ([fm isExecutableFileAtPath:p]) return p;
+    }
+    return nil;
+}
+
 - (NSString *)realPerlPath {
     NSFileManager *fm = NSFileManager.defaultManager;
     for (NSString *rel in @[@"theos-root/usr/bin/perl", @"ios-tools/usr/bin/perl",
@@ -217,20 +250,21 @@ static BOOL SPFixScriptShebang(NSString *path, NSString *perlPath) {
     }
     if (!exists) [fm createDirectoryAtPath:dst withIntermediateDirectories:YES attributes:nil error:NULL];
     NSString *perl = [self realPerlPath];
+    NSString *bash = [self realBashPath];
     for (NSString *name in [fm contentsOfDirectoryAtPath:src error:NULL] ?: @[]) {
         NSString *from = [src stringByAppendingPathComponent:name];
         NSString *to = [dst stringByAppendingPathComponent:name];
         if ([fm destinationOfSymbolicLinkAtPath:to error:NULL].length) continue;
         if ([fm fileExistsAtPath:to]) {
             // 之前版本复制过来的脚本：shebang 可能还指着 /usr/bin/perl，补改一次。
-            if (SPLooksLikeScript(to)) SPFixScriptShebang(to, perl);
+            if (SPLooksLikeScript(to)) SPFixScriptShebang(to, perl, bash);
             continue;
         }
         if (SPLooksLikeScript(from)) {
             if ([fm copyItemAtPath:from toPath:to error:NULL]) {
                 [fm setAttributes:@{NSFilePosixPermissions: @(0755)} ofItemAtPath:to error:NULL];
                 // 复制完立刻改 shebang：不依赖自检是否被触发（升级后自检不一定跑）。
-                SPFixScriptShebang(to, perl);
+                SPFixScriptShebang(to, perl, bash);
             }
         } else {
             [fm createSymbolicLinkAtPath:to withDestinationPath:from error:NULL];
@@ -1808,6 +1842,7 @@ static BOOL SPMachOMagic(NSString *path) {
     // 所以包内只读不影响；只有覆盖层没建起来时才跳过。
     NSString *theosBinPath = [[self theosPath] stringByAppendingPathComponent:@"bin"];
     NSString *perlPath = [self realPerlPath];
+    NSString *bashPath = [self realBashPath];
     NSInteger rebased = 0;
     if (perlPath.length && theosBinPath.length && !SPIsInAppBundle(theosBinPath)) {
         for (NSString *f in [fm contentsOfDirectoryAtPath:theosBinPath error:NULL] ?: @[]) {
@@ -1815,7 +1850,7 @@ static BOOL SPMachOMagic(NSString *path) {
             // 用 shebang 判定而不是扩展名：有些脚本叫 `logos`、`dm`（没有 .pl）。
             // 先做体积/魔数判断，避免把几十 MB 的二进制当字符串读进内存。
             if (!SPLooksLikeScript(fp)) continue;
-            if (SPFixScriptShebang(fp, perlPath)) rebased++;
+            if (SPFixScriptShebang(fp, perlPath, bashPath)) rebased++;
         }
     }
     if (rebased) [repairs addObject:[NSString stringWithFormat:@"重写脚本 shebang %ld 个", (long)rebased]];
