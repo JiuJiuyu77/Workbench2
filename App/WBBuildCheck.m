@@ -96,7 +96,7 @@ static NSString *WBCheckScript(void) {
                 "else echo 'THEOS 为空，跳过'; fi"];
     [l addObject:@"echo '------- 链接器 / Swift -------'"];
     [l addObject:@"ld64 --version 2>&1 | head -2; echo \"ld64 exit=$?\""];
-    [l addObject:@"swiftc --version 2>&1 | head -2; echo \"swiftc exit=$?\""];
+    [l addObject:@"swiftc --version 2>&1 | head -4; echo \"swiftc exit=$?\""];
     [l addObject:@"echo '------- 真实构建：make clean package FINALPACKAGE=1 -------'"];
     // GNU make 忽略环境变量 SHELL，必须用命令行变量指定；iOS 默认 /bin/sh 不保证存在。
     // **直接从 PATH 里找 bash**：自检脚本里没有 SPARK_TC（那是构建脚本才导出的变量），

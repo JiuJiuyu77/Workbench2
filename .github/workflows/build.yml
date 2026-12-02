@@ -144,22 +144,30 @@ jobs:
           SHA="$(python3 -c "import json;print([r for r in json.load(open('Resources/DownloadResources.json')) if r['id']=='theos-extras'][0]['sha256'])")"
           echo "$SHA  WorkbenchExtras.tar.gz" | shasum -a 256 -c -
 
-      - name: 缓存 Swift 工具链
-        id: swift-cache
-        uses: actions/cache@v4
-        with:
-          path: SwiftToolchain.tar.gz
-          key: swift-toolchain-v2-${{ hashFiles('Resources/DownloadResources.json') }}
-
-      - name: 下载 Swift 工具链（缺缓存时）
-        if: steps.swift-cache.outputs.cache-hit != 'true'
+      # iOS 原生 Swift 工具链（不是 macOS 版！）
+      #   CI 之前下的是 macOS 托管的 Swift（依赖 libSwiftDriverExecution / libSystem），
+      #   设备上 dyld 直接报 Library not loaded，永远跑不起来。
+      #   这里改用 SHADOW-MAN-XY/swift-toolchain-ios 的产物：
+      #   Swift 6.4.3、iOS 16.0+、自带 iOS stdlib、纯命令行（swiftc / swift-frontend）。
+      #   产物来自该仓库 Actions 的 artifact，需要带 token 才能下载。
+      - name: 下载 iOS 原生 Swift 工具链
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          URL="$(python3 -c "import json;print([r for r in json.load(open('Resources/DownloadResources.json')) if r['id']=='swift-toolchain'][0]['url'])")"
-          curl -L --retry 3 --retry-delay 5 -o SwiftToolchain.tar.gz "$URL"
-          SHA="$(python3 -c "import json;print([r for r in json.load(open('Resources/DownloadResources.json')) if r['id']=='swift-toolchain'][0]['sha256'])")"
-          echo "$SHA  SwiftToolchain.tar.gz" | shasum -a 256 -c -
-          ls -lh SwiftToolchain.tar.gz
+          REPO="SHADOW-MAN-XY/swift-toolchain-ios"
+          ID="$(curl -sS -H "Authorization: Bearer $GH_TOKEN" \
+                 "https://api.github.com/repos/$REPO/actions/artifacts?per_page=20" \
+                 | python3 -c "import json,sys;d=json.load(sys.stdin);a=[x for x in d.get('artifacts',[]) if x['name']=='SwiftToolchain' and not x['expired']];print(a[0]['id'] if a else '')")"
+          if [ -z "$ID" ]; then echo "::error::拿不到 iOS 原生 Swift 产物"; exit 1; fi
+          URL="$(curl -sS -H "Authorization: Bearer $GH_TOKEN" \
+                 "https://api.github.com/repos/$REPO/actions/artifacts/$ID/zip" -o /dev/null -D - \
+                 | awk 'BEGIN{IGNORECASE=1} /^location:/{print $2}' | tr -d '\r')"
+          echo "==> $REPO artifact $ID"
+          # 注意：这个 URL 自带 SAS 签名，**不能**再带 Authorization 头，否则 401。
+          curl -sSL --retry 3 --retry-delay 5 -o SwiftToolchain.zip "$URL"
+          ls -lh SwiftToolchain.zip
+          unzip -l SwiftToolchain.zip | head -5
 
       - name: 展开内置工具链
         run: |
@@ -187,11 +195,19 @@ jobs:
           done
           test -x BundledToolchain/ollvm/bin/clang || { echo "::error::缺 ollvm/bin/clang"; exit 1; }
           # Swift 工具链：预解包的 usr/ 布局，直接展开即可（安装器按 swift-toolchain/usr/bin 找 swiftc）
-          rm -rf BundledToolchain/swift-toolchain
-          mkdir -p BundledToolchain/swift-toolchain
-          tar xzf SwiftToolchain.tar.gz -C BundledToolchain/swift-toolchain
+          rm -rf BundledToolchain/swift-toolchain /tmp/swx
+          mkdir -p BundledToolchain/swift-toolchain /tmp/swx
+          # artifact 里套了一层 SwiftToolchain.zip
+          unzip -q SwiftToolchain.zip -d /tmp/swx
+          if [ -f /tmp/swx/SwiftToolchain.zip ]; then unzip -q /tmp/swx/SwiftToolchain.zip -d /tmp/swx/inner; else mv /tmp/swx/* /tmp/swx/inner/ 2>/dev/null || true; fi
+          # 找到含 usr/bin/swiftc 的那一层
+          SRC="$(dirname "$(dirname "$(find /tmp/swx -path '*/usr/bin/swiftc' -type f | head -1)")")"
+          [ -n "$SRC" ] || { echo "::error::产物里没有 usr/bin/swiftc"; find /tmp/swx -maxdepth 3 -type d | head -20; exit 1; }
+          cp -R "$SRC/." BundledToolchain/swift-toolchain/
           chmod -R u+rwX,go+rX BundledToolchain/swift-toolchain
-          test -x BundledToolchain/swift-toolchain/usr/bin/swiftc || { echo "::error::缺 swiftc"; ls BundledToolchain/swift-toolchain/usr/bin | head; exit 1; }
+          test -x BundledToolchain/swift-toolchain/usr/bin/swiftc || { echo "::error::缺 swiftc"; exit 1; }
+          echo "swiftc: $(BundledToolchain/swift-toolchain/usr/bin/swiftc --version 2>&1 | head -1 || echo '（macOS 上无法运行，跳过）')"
+          du -sh BundledToolchain/swift-toolchain
           echo "---- 关键组件自检 ----"
           for f in theos-root/usr/bin/clang-16 theos-root/usr/bin/ldid theos-root/usr/bin/make theos-root/usr/bin/perl ollvm/bin/clang reverse/bin/mt-macho; do
             if [ -e "BundledToolchain/$f" ]; then echo "  OK  $f"; else echo "  MISS $f"; fi

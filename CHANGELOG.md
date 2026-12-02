@@ -1,17 +1,28 @@
 ## 1.4.61 · Build366
 
-**回滚 1.4.60：把内置 Swift 工具链放回去**
+**换成「能在 iOS 上跑」的 Swift 工具链（原来那份是 macOS 版）**
 
-上一版为了瘦身把 `Toolchain/swift-toolchain` 整个删了，那是错的 —— 用户要的是「能编译
-Swift 工程」，不是「包更小」。本版原样恢复：
+1.4.60 我删掉 Swift 是错的 —— 需求是「Swift 能编」，不是「包更小」。本版把 Swift 真正修好：
 
-- 打包重新包含 `swift-toolchain`（`swiftc` 与标准库都在）；
-- `verify_toolchain.py` 重新把 `swift-toolchain/usr/bin/swiftc` 列为必需项与 Mach-O 必检项；
-- 组件下载列表恢复「Swift 6.4.3 工具链」；
-- 健康检查恢复对 swiftc 的判定（缺失即 Fail）；
-- 构建脚本恢复原文案「请到「设置 → 工具链」安装 Swift 组件」。
+**根因**：CI 一直下载的 `SwiftToolchain.tar.gz` 是 **macOS 托管的 Swift**
+（`LC_BUILD_VERSION platform=1(macOS)`，依赖 `@rpath/libSwiftDriverExecution.dylib`、
+`/usr/lib/libSystem.B.dylib`），iOS 上 dyld 必然报 Library not loaded。
 
-IPA 体积回到约 1.09 GB。
+**改法**：改用 **iOS 原生** 的 Swift 工具链（`SHADOW-MAN-XY/swift-toolchain-ios` 的 CI 产物）：
+
+- Swift 6.4.3、`LC_BUILD_VERSION minos=16.0 platform=iOS`、arm64；
+- 自带 iOS stdlib（`lib/swift/iphoneos/libswiftCore.dylib` 等），不依赖系统 Swift runtime；
+- 纯命令行（`swiftc` / `swift-frontend` / `clang` / `ld`），不是 .app。
+
+CI 步骤改为：带 token 取该仓库最新未过期的 `SwiftToolchain` artifact → 解外层 zip →
+解开内层 `SwiftToolchain.zip` → 找到含 `usr/bin/swiftc` 的那层 → 复制进
+`BundledToolchain/swift-toolchain`。
+（artifact 下载 URL 自带 SAS 签名，**不能**再带 Authorization 头，否则 401。）
+
+设备侧同步：
+- `runtimeEnvironment` 把 `swift-toolchain/usr/lib/swift/host`、`.../iphoneos` 加进
+  `DYLD_LIBRARY_PATH` / `LD_LIBRARY_PATH` —— 编译器的 `@rpath` 库就在这里；
+- 自检里 `swiftc --version` 输出 4 行，dyld 报错会直接显示出来。
 
 版本 1.4.61（366）。
 

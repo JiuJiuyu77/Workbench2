@@ -546,6 +546,9 @@ static NSArray<NSString *> *SPComponentPathEntries(NSString *componentId) {
     // 按需下载的 Swift 工具链（SPComponentSwift）解在 installRoot/swift-toolchain，
     // swiftc 与标准库都在这里；Theos 的 swift-support 靠 PATH 找 swiftc。
     NSString *swiftRoot = [self.installRoot stringByAppendingPathComponent:@"swift-toolchain"];
+    // Swift 编译器自己的运行时（@rpath/libSwiftDriverExecution.dylib 等）在这里，
+    // 不放进 DYLD 路径就会 dyld: Library not loaded。
+    addDir([swiftRoot stringByAppendingPathComponent:@"usr/lib/swift/host"]);
     addDir([swiftRoot stringByAppendingPathComponent:@"usr/bin"]);
     addDir([swiftRoot stringByAppendingPathComponent:@"usr/lib/swift"]);
     [pathDirs addObject:@"/usr/local/bin"];
@@ -584,6 +587,14 @@ static NSArray<NSString *> *SPComponentPathEntries(NSString *componentId) {
         if ([fm fileExistsAtPath:d isDirectory:&isDir] && isDir && ![libs containsObject:d]) {
             [libs addObject:d];
         }
+    }
+    // Swift 编译器运行时（macOS 版在 usr/lib/swift/macosx，iOS 原生版在 usr/lib/swift/host）
+    for (NSString *rel in @[@"swift-toolchain/usr/lib/swift/host",
+                            @"swift-toolchain/usr/lib/swift/iphoneos",
+                            @"swift-toolchain/usr/lib/swift/macosx"]) {
+        NSString *d = [root stringByAppendingPathComponent:rel];
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:d isDirectory:&isDir] && isDir && ![libs containsObject:d]) [libs addObject:d];
     }
     if (libs.count) {
         NSString *joined = [libs componentsJoinedByString:@":"];
