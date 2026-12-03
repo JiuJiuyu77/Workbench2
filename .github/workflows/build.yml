@@ -280,8 +280,9 @@ jobs:
         run: |
           set -euo pipefail
           du -sh BundledToolchain
-          du -sh BundledToolchain/swift-toolchain || echo "no swift-toolchain"
-          ls BundledToolchain/swift-toolchain/usr/bin | head -5 || true
+          du -sh BundledToolchain/swift-toolchain 2>/dev/null || echo "swift-toolchain: 不内置（按需下载）"
+          ls BundledToolchain/swift-toolchain/usr/bin 2>/dev/null | head -5 || true
+          ls -lh SwiftToolchain.tar.gz 2>/dev/null || echo "SwiftToolchain.tar.gz: 未生成"
 
       - name: 准备 CoreTrust 预签名工具（ldid + ct_bypass）
         run: |
