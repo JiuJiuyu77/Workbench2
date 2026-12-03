@@ -266,7 +266,7 @@ jobs:
           set -euo pipefail
           python3 scripts/prune_toolchain.py BundledToolchain
           du -sh BundledToolchain
-          du -sh BundledToolchain/swift-toolchain
+          du -sh BundledToolchain/swift-toolchain 2>/dev/null || echo "swift-toolchain: 不内置（按需下载）"
 
       - name: 安装 meson / ninja（iSH 沙盒构建）
         run: |
