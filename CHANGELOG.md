@@ -1,3 +1,17 @@
+## 1.4.62 · Build367
+
+**Swift 组件下载地址改为「最新 Release」直链**
+
+1.4.61 把 iOS 原生 Swift 工具链作为独立资产 `SwiftToolchain.tar.gz`（1169 MB）发布在
+Release 里，但组件清单里的地址写的是固定 tag。改为
+`https://github.com/JiuJiuyu77/Workbench2/releases/latest/download/SwiftToolchain.tar.gz`
+—— 每次发版都会带这个资产，地址永久有效。
+
+使用方式不变：工具链页 →「可安装组件」→ **Swift 6.4.3 工具链（iOS 原生）** →
+下载后自动解到 `Documents/Workbench/Toolchain/swift-toolchain` 并用包内 ldid 补签。
+
+版本 1.4.62（367）。
+
 ## 1.4.61 · Build366
 
 **Swift 换成 iOS 原生版，并改成按需下载（内置会让 IPA 超过 2 GiB 上限）**
