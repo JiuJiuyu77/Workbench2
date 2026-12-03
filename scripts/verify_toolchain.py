@@ -26,7 +26,6 @@ REQUIRED_FILES = [
     'ollvm/bin/clang',
     'reverse/bin/mt-macho',
     'helpers/bash',
-    'swift-toolchain/usr/bin/swiftc',
 ]
 # 至少要有一个（二选一存在即通过）
 ALTERNATIVES = [
@@ -41,7 +40,6 @@ MACHO_MAGICS = {
 }
 # 应当是 Mach-O 的项（脚本类如 logos.pl / perl 脚本除外）
 MACHO_REQUIRED = [
-    'swift-toolchain/usr/bin/swiftc',
     'ollvm/bin/clang',
     'helpers/bash',
     'reverse/bin/mt-macho',
@@ -193,6 +191,12 @@ def main(argv):
     print('info  Theos makefiles：%d 个 .mk' % mk)
     if mk < 20:
         problems += fail('Theos makefiles 不完整（只有 %d 个 .mk）' % mk)
+
+    # Swift 工具链：不在包内（按需下载），存在则校验，不存在只提示
+    if v.exists('swift-toolchain/usr/bin/swiftc'):
+        problems += ok('Swift 工具链（内置）')
+    else:
+        print('info  swift-toolchain 未内置（工具链页可按需下载 iOS 原生 Swift 6.4.3）')
 
     # 可选组件统计
     for sub in ('ollvm', 'reverse', 'swift-toolchain', 'ios-tools', 'sdks', 'coretools'):
