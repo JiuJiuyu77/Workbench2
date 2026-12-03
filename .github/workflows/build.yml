@@ -218,11 +218,12 @@ jobs:
             rm -rf "$SRC/$d" 2>/dev/null || true
           done
           find "$SRC" -name '*.dSYM' -prune -exec rm -rf {} + 2>/dev/null || true
-          rm -rf /tmp/swpkg && mkdir -p /tmp/swpkg/swift-toolchain
-          cp -R "$SRC/." /tmp/swpkg/swift-toolchain/
+          rm -rf /tmp/swpkg && mkdir -p /tmp/swpkg
+          cp -R "$SRC/." /tmp/swpkg/
+          # 条目以 ./usr/... 开头：设备端解到 Toolchain/swift-toolchain 后布局才正确
           tar czf SwiftToolchain.tar.gz -C /tmp/swpkg .
           ls -lh SwiftToolchain.tar.gz
-          test -x /tmp/swpkg/swift-toolchain/usr/bin/swiftc || { echo "::error::缺 swiftc"; exit 1; }
+          test -x /tmp/swpkg/usr/bin/swiftc || { echo "::error::缺 swiftc"; exit 1; }
           echo "---- 关键组件自检 ----"
           for f in theos-root/usr/bin/clang-16 theos-root/usr/bin/ldid theos-root/usr/bin/make theos-root/usr/bin/perl ollvm/bin/clang reverse/bin/mt-macho; do
             if [ -e "BundledToolchain/$f" ]; then echo "  OK  $f"; else echo "  MISS $f"; fi
@@ -278,11 +279,9 @@ jobs:
 
       - name: 体积核对
         run: |
-          set -euo pipefail
-          du -sh BundledToolchain
-          du -sh BundledToolchain/swift-toolchain 2>/dev/null || echo "swift-toolchain: 不内置（按需下载）"
-          ls BundledToolchain/swift-toolchain/usr/bin 2>/dev/null | head -5 || true
-          ls -lh SwiftToolchain.tar.gz 2>/dev/null || echo "SwiftToolchain.tar.gz: 未生成"
+          du -sh BundledToolchain || true
+          ls -lh SwiftToolchain.tar.gz || true
+          du -sh /tmp/swpkg 2>/dev/null || true
 
       - name: 准备 CoreTrust 预签名工具（ldid + ct_bypass）
         run: |
@@ -389,11 +388,20 @@ jobs:
           name: Workbench2-ipa
           path: dist
 
+      - name: 下载 Swift 组件
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: SwiftToolchain
+          path: dist
+
       - name: 发布 Release
         uses: softprops/action-gh-release@v2
         with:
           name: Workbench ${{ github.ref_name }}
-          files: dist/*.ipa
+          files: |
+            dist/*.ipa
+            dist/SwiftToolchain.tar.gz
           generate_release_notes: true
           draft: false
           prerelease: false
